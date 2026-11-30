@@ -44,11 +44,11 @@ export default function AiSettings() {
     <div className="space-y-5">
       <SettingsSection
         title="ИИ-помощник"
-        description="Сводки переписки, задачи из писем, разбор договоров, черновики писем и ответы на вопросы по данным компании. Работает на Claude (Anthropic)."
+        description="Сводки переписки, задачи из писем, разбор договоров, черновики писем и ответы на вопросы по данным компании."
       >
         <SettingsRow
           label="Использовать ИИ"
-          hint="Когда включено, тексты, которые сотрудник отправляет помощнику (письма, документы, записи CRM), передаются в Claude API для обработки. Помощник видит только данные вашей компании и только то, что доступно самому сотруднику."
+          hint="Когда включено, тексты, которые сотрудник отправляет помощнику (письма, документы, записи CRM), передаются внешнему ИИ-сервису для обработки. Помощник видит только данные вашей компании и только то, что доступно самому сотруднику."
         >
           <label className={clsx("inline-flex items-center gap-2 text-sm", !canSystem && "opacity-60")}>
             <input
@@ -63,7 +63,7 @@ export default function AiSettings() {
             <div className="mt-1 text-xs text-zinc-500">Включать и выключать может владелец компании или сотрудник с правом «Системные настройки».</div>
           )}
           {!status.configured && (
-            <div className="mt-2 text-xs text-amber-700 dark:text-amber-400">ИИ не подключён на сервере: администратор платформы должен указать ключ Claude API.</div>
+            <div className="mt-2 text-xs text-amber-700 dark:text-amber-400">ИИ не подключён на сервере: администратор платформы должен указать ключ ИИ-сервиса.</div>
           )}
           {status.configured && status.limit <= 0 && (
             <div className="mt-2 text-xs text-amber-700 dark:text-amber-400">ИИ-помощник входит в тариф Plan X. Сменить тариф можно в разделе «Тариф».</div>
