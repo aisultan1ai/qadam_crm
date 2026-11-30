@@ -24,6 +24,7 @@ import { useToast } from "@/components/Toast";
 import { useLegalEntities } from "@/hooks/useLegalEntities";
 import { useAuth } from "@/store/auth";
 import { useAi } from "@/hooks/useAi";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 import { formatDateTime, fromNow } from "@/lib/date";
 import {
   CURRENCIES, ContractFormModal, ContractStatusBadge, ExpiryText, PARTY_LABEL, STATUS_LABEL, TYPE_LABEL, contractToDraft,
@@ -51,6 +52,7 @@ export default function ContractCard() {
   const contractId = Number(id);
   const { can, me } = useAuth();
   const isOwner = !!me?.current_tenant?.is_owner;
+  // Право на реестр; без него договор открывается, только если сотрудник участвует в его согласовании
   const canView = can("contracts.view") || isOwner;
   const canUpdate = can("contracts.update") || isOwner;
   const canDelete = can("contracts.delete") || isOwner;
@@ -63,10 +65,10 @@ export default function ContractCard() {
   const [editing, setEditing] = useState(false);
   const [showViews, setShowViews] = useState(false);
 
-  const { data: c, isPending, isError } = useQuery({
+  const { data: c, isPending, isError, error } = useQuery({
     queryKey: ["contract", contractId],
     queryFn: async () => (await api.get<Contract>(`/api/contracts/${contractId}`)).data,
-    enabled: canView && Number.isFinite(contractId),
+    enabled: Number.isFinite(contractId),
     retry: false,
   });
 
@@ -90,7 +92,7 @@ export default function ContractCard() {
     onError: (e) => toast.error("Не удалось удалить", extractApiError(e).message),
   });
 
-  if (!canView) {
+  if (!canView && isError && (error as { response?: { status?: number } } | null)?.response?.status === 403) {
     return (
       <EmptyState
         icon={<FileSignature size={32} />}
@@ -238,13 +240,16 @@ export default function ContractCard() {
               </div>
             </Panel>
 
+            <ApprovalPanel entityType="contract" entityId={c.id} />
+
             <FilesPanel contract={c} canUpdate={canUpdate} />
 
-            <ObligationsPanel contract={c} canUpdate={canUpdate} />
+            {/* Согласующему без права на реестр — только условия, файлы и согласование */}
+            {canView && <ObligationsPanel contract={c} canUpdate={canUpdate} />}
 
-            {c.contract_type === "epc" && <EpcSections contract={c} canUpdate={canUpdate} />}
+            {canView && c.contract_type === "epc" && <EpcSections contract={c} canUpdate={canUpdate} />}
 
-            <BacklinksPanel contractId={c.id} />
+            {canView && <BacklinksPanel contractId={c.id} />}
           </>
         }
         aside={

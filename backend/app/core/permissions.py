@@ -117,6 +117,9 @@ PERMISSIONS: dict[str, list[tuple[str, str]]] = {
         ("contracts.update", "Редактирование договоров и смена статуса"),
         ("contracts.delete", "Удаление договоров"),
     ],
+    "Согласование": [
+        ("approvals.manage_routes", "Настройка маршрутов согласования"),
+    ],
 }
 
 

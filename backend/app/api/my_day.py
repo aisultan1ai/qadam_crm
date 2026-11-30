@@ -93,8 +93,14 @@ def my_day(ctx: TenantContext = Depends(get_current_context), db: Session = Depe
                 for t in q.order_by(desc(MailThread.last_message_at)).limit(LIMIT).all()
             ]
 
+    # Ждут моего согласования — у каждого сотрудника, без отдельного права
+    from .approvals import _brief, _waiting_for_me
+    waiting = [_brief(db, r, s) for s, r in _waiting_for_me(db, ctx)]
+    approvals = {"allowed": True, "total": len(waiting), "items": waiting[:LIMIT]}
+
     return {
         "pipeline": pipeline,
+        "approvals": approvals,
         "stale_days": STALE_DAYS,
         "stale_deals": stale,
         "expiring_contracts": expiring,

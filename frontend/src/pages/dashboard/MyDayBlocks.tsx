@@ -5,7 +5,7 @@
  */
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { AlarmClock, ArrowRight, FileSignature, Hourglass, Mail } from "lucide-react";
+import { AlarmClock, ArrowRight, FileSignature, Hourglass, Mail, Stamp } from "lucide-react";
 import clsx from "clsx";
 import type { ReactNode } from "react";
 
@@ -17,10 +17,12 @@ type Block<T> = { allowed: boolean; total: number; items: T[] };
 type DealItem = { id: number; title: string; stage?: string | null; company?: string | null; last_change?: string | null; url: string };
 type ContractItem = { id: number; number: string; company?: string | null; valid_until?: string | null; days_left?: number | null; url: string };
 type ObligationItem = { id: number; title: string; due_date: string; overdue: boolean; contract_number: string; url: string };
+type ApprovalItem = { id: number; entity_label: string; url: string; step_title: string | null; author_name: string; due_at: string | null; overdue: boolean };
 type MailItem = { id: number; subject: string; unread: number; last_message_at?: string | null; url: string };
 
 export type MyDay = {
   pipeline: "offtake" | "sales";
+  approvals?: Block<ApprovalItem>;
   stale_days: number;
   stale_deals: Block<DealItem>;
   expiring_contracts: Block<ContractItem>;
@@ -107,6 +109,31 @@ export function MyDayBlocks({ data, isPending }: { data?: MyDay; isPending: bool
   }
   const offtake = data.pipeline === "offtake";
   const blocks: ReactNode[] = [];
+
+  // Ждут моего согласования — блок только когда есть что решать
+  if (data.approvals && data.approvals.total > 0) {
+    blocks.push(
+      <DayCard
+        key="approvals"
+        icon={<Stamp size={15} />}
+        title="Ждут вашего согласования"
+        total={data.approvals.total}
+        all={{ to: "/approvals", label: "Все" }}
+      >
+        {data.approvals.items.map((a) => (
+          <Row
+            key={a.id}
+            to={a.url}
+            title={a.entity_label}
+            tone={a.overdue ? "bad" : undefined}
+            meta={[a.step_title ? `этап «${a.step_title}»` : null, a.overdue ? "просрочено" : a.due_at ? `до ${shortDate(a.due_at)}` : null]
+              .filter(Boolean)
+              .join(" · ")}
+          />
+        ))}
+      </DayCard>,
+    );
+  }
 
   if (data.stale_deals.allowed) {
     blocks.push(

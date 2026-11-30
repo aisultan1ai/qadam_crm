@@ -7,7 +7,7 @@
  * - модуль (crm, work, inbox, calendar) — блок «Настройки» внизу панели этого модуля.
  */
 import {
-  BookText, Bot, CalendarClock, Clock, CreditCard, Factory, FormInput, Hash, HardDrive, KeyRound, Landmark, Link2, Mail,
+  BookText, Bot, CalendarClock, GitBranch, Clock, CreditCard, Factory, FormInput, Hash, HardDrive, KeyRound, Landmark, Link2, Mail,
   MessageCircle, Palette, Save, Shield, Sparkles,
   type LucideIcon,
 } from "lucide-react";
@@ -33,6 +33,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   // Страницы открыты всем (юрлица нужны в формах), но в меню — только тем, кто ими управляет
   { to: "legal-entities", label: "Юрлица", icon: Landmark, place: "company", group: "Компания", perm: "settings.dictionaries" },
   { to: "directories", label: "Справочники", icon: BookText, place: "company", group: "Компания", perm: "settings.dictionaries" },
+  { to: "approvals", label: "Маршруты согласования", icon: GitBranch, place: "company", group: "Компания", perm: "approvals.manage_routes" },
   { to: "roles", label: "Роли и права", icon: Save, place: "company", group: "Доступ", perm: "roles.manage" },
   { to: "security", label: "Безопасность", icon: Shield, place: "company", group: "Доступ", perm: "settings.system" },
   { to: "api", label: "API", icon: KeyRound, place: "company", group: "Доступ", perm: "settings.system" },

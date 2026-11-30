@@ -35,6 +35,7 @@ celery_app = Celery(
         "app.tasks.time_tracking",
         "app.tasks.p3",
         "app.tasks.contracts",
+        "app.tasks.approvals",
     ],
 )
 
@@ -119,6 +120,11 @@ celery_app.conf.beat_schedule = {
     "contracts-obligation-reminders-daily": {
         "task": "contracts.obligation_reminders",
         "schedule": crontab(hour=4, minute=5),
+    },
+    # Согласование: этап просрочен — напоминание тем, кто ещё не решил (не чаще раза в сутки)
+    "approvals-overdue-reminders-hourly": {
+        "task": "approvals.overdue_reminders",
+        "schedule": crontab(minute=20),
     },
 }
 

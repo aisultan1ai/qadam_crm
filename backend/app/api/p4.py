@@ -1701,8 +1701,18 @@ def _require_contract_file_access(ctx: TenantContext, row) -> None:
     if not getattr(row, "contract_id", None) or ctx.membership.is_owner:
         return
     from ..core.permissions import user_has
-    if not user_has(ctx.user, ["contracts.view"], tenant_id=ctx.tenant.id):
-        raise HTTPException(403, "Файл приложен к договору — нужен доступ к реестру договоров")
+    if user_has(ctx.user, ["contracts.view"], tenant_id=ctx.tenant.id):
+        return
+    # Участник согласования договора или самого файла видит файл и без доступа к реестру
+    from sqlalchemy.orm import object_session
+    from .approvals import is_participant
+    db = object_session(row)
+    if db is not None and (
+        is_participant(db, ctx.tenant.id, ctx.user.id, "contract", row.contract_id)
+        or is_participant(db, ctx.tenant.id, ctx.user.id, "document", row.id)
+    ):
+        return
+    raise HTTPException(403, "Файл приложен к договору — нужен доступ к реестру договоров")
 
 
 def _require_doc_manager(ctx: TenantContext, row) -> None:

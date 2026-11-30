@@ -7,6 +7,7 @@ const BASE = "Qadam CRM";
 const TITLES: Record<string, string> = {
   "": "Мой день",
   incoming: "Все входящие",
+  approvals: "На согласовании",
   help: "Центр помощи",
   tasks: "Задачи",
   projects: "Проекты",

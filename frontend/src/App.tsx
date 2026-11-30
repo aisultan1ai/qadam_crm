@@ -55,6 +55,7 @@ const ProfileSettings = lazy(() => import("@/pages/ProfileSettings"));
 const Activity = lazy(() => import("@/pages/Activity"));
 const Notifications = lazy(() => import("@/pages/Notifications"));
 const AllIncoming = lazy(() => import("@/pages/AllIncoming"));
+const Approvals = lazy(() => import("@/pages/Approvals"));
 const TimeOff = lazy(() => import("@/pages/TimeOff"));
 const DocumentPage = lazy(() => import("@/pages/DocumentPage"));
 const Deals = lazy(() => import("@/pages/Deals"));
@@ -217,6 +218,7 @@ export default function App() {
         <Route path="activity" element={<Activity />} />
         <Route path="notifications" element={<Notifications />} />
         <Route path="incoming" element={<AllIncoming />} />
+        <Route path="approvals" element={<Approvals />} />
         <Route path="timeoff" element={<TimeOff />} />
         <Route path="deals" element={<Deals />} />
         <Route path="deals/:id" element={<DealPage />} />

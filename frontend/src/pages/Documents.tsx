@@ -11,6 +11,7 @@ import {
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useLegalEntities } from "@/hooks/useLegalEntities";
 import { DocumentMetaModal } from "@/components/DocumentMetaModal";
+import { useStartableRoutes } from "@/components/ApprovalOnCreate";
 import { EmptyState, Modal, FormError } from "@/components/ui";
 import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/Confirm";
@@ -75,6 +76,8 @@ export default function DocumentsPage() {
   const uploadRef = useRef<HTMLInputElement>(null);
   const le = useLegalEntities();
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  // Есть маршруты согласования — при загрузке показываем окно с полем «Согласование»
+  const docRoutes = useStartableRoutes("document");
   const [editDoc, setEditDoc] = useState<Doc | null>(null);
   // Карточка документа — отдельная страница /documents/:id; старые ссылки /documents?doc=12 ведут туда же
   const [sp] = useSearchParams();
@@ -315,7 +318,7 @@ export default function DocumentsPage() {
             onChange={(e) => {
               const f = e.target.files?.[0];
               if (f) {
-                if (le.multi) setPendingFile(f);
+                if (le.multi || docRoutes.length > 0) setPendingFile(f);
                 else upload.mutate(f);
               }
               e.target.value = "";

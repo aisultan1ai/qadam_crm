@@ -12,6 +12,8 @@ import { FormField } from "@/components/lib/FormField";
 import { RecordPicker } from "@/components/RecordPicker";
 import { useAuth } from "@/store/auth";
 import { legalEntityOptions, useLegalEntities } from "@/hooks/useLegalEntities";
+import { ApprovalOnCreate, NO_APPROVAL, startApprovalAfterCreate, type ApprovalChoice } from "@/components/ApprovalOnCreate";
+import { useToast } from "@/components/Toast";
 
 export type DocMeta = {
   id: number;
@@ -46,6 +48,8 @@ export function DocumentMetaModal({
   const [companyId, setCompanyId] = useState<number | null>(fixedCompany?.id ?? doc?.company_id ?? null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [approval, setApproval] = useState<ApprovalChoice>(NO_APPROVAL);
+  const toast = useToast();
 
   const knownCompany = fixedCompany ?? doc?.company ?? null;
 
@@ -59,7 +63,11 @@ export function DocumentMetaModal({
         if (folderId != null) fd.append("folder_id", String(folderId));
         if (le.multi && legalId) fd.append("legal_entity_id", String(legalId));
         if (companyId) fd.append("company_id", String(companyId));
-        await api.post("/api/documents/upload", fd, { headers: { "Content-Type": "multipart/form-data" } });
+        const { data } = await api.post<{ id: number }>("/api/documents/upload", fd, { headers: { "Content-Type": "multipart/form-data" } });
+        // Сразу на согласование — файл уже загружен, поэтому ошибку показываем отдельно
+        const apprErr = await startApprovalAfterCreate(qc, "document", data.id, approval);
+        if (apprErr) toast.error("Файл загружен, но не отправлен на согласование", apprErr);
+        else if (approval.routeId) toast.success("Документ отправлен на согласование");
       } else if (doc) {
         await api.patch(`/api/documents/${doc.id}`, {
           ...(le.multi && legalId ? { legal_entity_id: legalId } : {}),
@@ -114,6 +122,7 @@ export function DocumentMetaModal({
             </FormField>
           )
         )}
+        {file && <ApprovalOnCreate entityType="document" value={approval} onChange={setApproval} />}
         <FormError msg={error} />
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={onClose}>

@@ -23,6 +23,7 @@ import TaskStatuses from "./TaskStatuses";
 import LegalEntities from "./LegalEntities";
 import OfftakeSettings from "./OfftakeSettings";
 import AiSettings from "./AiSettings";
+import ApprovalRoutes from "./ApprovalRoutes";
 import { SETTINGS_TABS, settingsTabVisible, type SettingsPlace } from "./settings/nav";
 import { fetchAllUsers } from "@/lib/users";
 
@@ -91,6 +92,7 @@ export default function Settings() {
         <Route path="legal-entities" element={<LegalEntities />} />
         <Route path="offtake" element={<OfftakeSettings />} />
         <Route path="ai" element={<AiSettings />} />
+        <Route path="approvals" element={<ApprovalRoutes />} />
       </Routes>
     </SettingsRouteLayout>
   );

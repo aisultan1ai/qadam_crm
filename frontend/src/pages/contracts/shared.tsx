@@ -12,6 +12,10 @@ import { DatePicker } from "@/components/DatePicker";
 import { RecordPicker, type RefItem } from "@/components/RecordPicker";
 import { FormError, Modal } from "@/components/ui";
 import { legalEntityOptions, useLegalEntities, type LegalEntityBrief } from "@/hooks/useLegalEntities";
+import { QuickCompanyCreate } from "@/components/QuickCompanyCreate";
+import { ApprovalOnCreate, NO_APPROVAL, startApprovalAfterCreate, type ApprovalChoice } from "@/components/ApprovalOnCreate";
+import { useToast } from "@/components/Toast";
+import { useAuth } from "@/store/auth";
 
 export type ContractType = "offtake" | "epc" | "supply" | "services" | "lease" | "other";
 export type ContractStatus = "draft" | "approval" | "signing" | "active" | "completed" | "terminated";
@@ -271,9 +275,15 @@ export function ContractFormModal({
   }));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
+  const canCreateCompany = useAuth((s) => s.can("contacts.create") || !!s.me?.current_tenant?.is_owner);
+  const [newCompany, setNewCompany] = useState(false);
+  const [approval, setApproval] = useState<ApprovalChoice>(NO_APPROVAL);
 
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((s) => ({ ...s, [k]: v }));
-  const knownCompany: RefItem[] = initial.company_id && initial.company_name ? [{ id: initial.company_id, label: initial.company_name }] : [];
+  const [knownCompany, setKnownCompany] = useState<RefItem[]>(
+    initial.company_id && initial.company_name ? [{ id: initial.company_id, label: initial.company_name }] : [],
+  );
   const knownDeal: RefItem[] = initial.deal_id && initial.deal_title ? [{ id: initial.deal_id, label: initial.deal_title }] : [];
   const knownProject: RefItem[] = initial.project_id && initial.project_name ? [{ id: initial.project_id, label: initial.project_name }] : [];
 
@@ -283,7 +293,6 @@ export function ContractFormModal({
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!f.number.trim()) return setError("Укажите номер договора");
-    if (!f.company_id) return setError("Выберите контрагента");
     const amount = f.amount.trim() ? Number(f.amount.replace(/\s/g, "").replace(",", ".")) : null;
     if (amount !== null && (!Number.isFinite(amount) || amount < 0)) return setError("Сумма должна быть положительным числом");
     const rate = Number(f.vat_rate.replace(",", "."));
@@ -317,6 +326,12 @@ export function ContractFormModal({
         : (await api.post<Contract>("/api/contracts", body)).data;
       qc.invalidateQueries({ queryKey: ["contracts"] });
       qc.invalidateQueries({ queryKey: ["contract", saved.id] });
+      if (!contractId) {
+        // Сразу на согласование — договор уже создан, поэтому ошибку показываем отдельно
+        const apprErr = await startApprovalAfterCreate(qc, "contract", saved.id, approval);
+        if (apprErr) toast.error("Договор создан, но не отправлен на согласование", apprErr);
+        else if (approval.routeId) toast.success("Договор отправлен на согласование");
+      }
       onSaved(saved);
     } catch (err) {
       setError(extractApiError(err).message);
@@ -354,14 +369,38 @@ export function ContractFormModal({
         </div>
 
         <div className={clsx("grid gap-4", le.multi && "sm:grid-cols-2")}>
-          <FormField label="Контрагент" required>
-            <RecordPicker
-              target="company"
-              value={f.company_id}
-              known={knownCompany}
-              onChange={(v) => set("company_id", (v as number | null) ?? null)}
-              placeholder="Найдите компанию по названию или БИН"
-            />
+          <FormField label="Контрагент" hint={newCompany ? undefined : "Необязательно — договор можно сохранить без контрагента"}>
+            {newCompany ? (
+              <QuickCompanyCreate
+                onCancel={() => setNewCompany(false)}
+                onCreated={(co) => {
+                  setKnownCompany([{ id: co.id, label: co.name }]);
+                  set("company_id", co.id);
+                  setNewCompany(false);
+                }}
+              />
+            ) : (
+              <div className="space-y-1">
+                <RecordPicker
+                  // Новый контрагент — пересоздать поле, чтобы оно показало его название
+                  key={knownCompany[0]?.id ?? "none"}
+                  target="company"
+                  value={f.company_id}
+                  known={knownCompany}
+                  onChange={(v) => set("company_id", (v as number | null) ?? null)}
+                  placeholder="Найдите компанию по названию или БИН"
+                />
+                {canCreateCompany && (
+                  <button
+                    type="button"
+                    className="text-[12.5px] font-medium text-brand-700 hover:underline dark:text-brand-300"
+                    onClick={() => setNewCompany(true)}
+                  >
+                    + Новый контрагент
+                  </button>
+                )}
+              </div>
+            )}
           </FormField>
           {le.multi && (
             <FormField label="Наше юрлицо" htmlFor="c-le">
@@ -496,6 +535,8 @@ export function ContractFormModal({
         <FormField label="Примечание" htmlFor="c-note">
           <textarea id="c-note" className="input min-h-[56px]" value={f.note} onChange={(e) => set("note", e.target.value)} />
         </FormField>
+
+        {!contractId && <ApprovalOnCreate entityType="contract" value={approval} onChange={setApproval} />}
 
         <FormError msg={error} />
         <div className="flex justify-end gap-2">

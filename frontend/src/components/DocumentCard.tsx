@@ -19,6 +19,7 @@ import { useConfirm } from "@/components/Confirm";
 import { useAuth } from "@/store/auth";
 import { useAi } from "@/hooks/useAi";
 import { isAiReadable } from "@/pages/contracts/shared";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 
 type LinkOut = { target: string; id: number; kind: string; label: string; url: string | null; accessible: boolean };
 type VersionOut = {
@@ -111,9 +112,12 @@ export function DocumentCard({
             <section className="card p-5">
               <Properties card={data} canEdit={canManageAll || data.document.created_by === myId} onSaved={refresh} onNavigate={() => {}} />
             </section>
-            <section className="card p-5">
-              <Versions card={data} onChanged={refresh} />
-            </section>
+            <div className="space-y-4">
+              <ApprovalPanel entityType="document" entityId={data.document.id} />
+              <section className="card p-5">
+                <Versions card={data} onChanged={refresh} />
+              </section>
+            </div>
           </div>
         )}
       </div>
@@ -129,6 +133,7 @@ export function DocumentCard({
       ) : (
         <div className="space-y-5">
           <Properties card={data} canEdit={canManageAll || data.document.created_by === myId} onSaved={refresh} onNavigate={onClose} />
+          <ApprovalPanel entityType="document" entityId={data.document.id} plain />
           <Versions card={data} onChanged={refresh} />
         </div>
       )}

@@ -80,8 +80,16 @@ from .contract import (
     Contract, ContractStage, ContractGuarantee, ContractRetention, ContractPenalty, ContractReminderMark,
 )
 from .obligation import ContractObligation  # noqa: E402
+from .approval import (  # noqa: E402
+    ApprovalRoute, ApprovalRouteStep, ApprovalRequest, ApprovalRequestStep, ApprovalDecision,
+)
 
 __all__ = [
+    "ApprovalRoute",
+    "ApprovalRouteStep",
+    "ApprovalRequest",
+    "ApprovalRequestStep",
+    "ApprovalDecision",
     "Tenant",
     "TenantMembership",
     "User",

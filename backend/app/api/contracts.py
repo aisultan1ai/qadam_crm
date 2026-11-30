@@ -34,7 +34,7 @@ from ..models.contract import CONTRACT_STATUSES, CONTRACT_TYPES, GUARANTEE_KINDS
 from ..models.role import user_roles
 from ..schemas.common import Message
 from ..schemas.legal_entity import LegalEntityBrief
-from .deps import TenantContext, log_action, require
+from .deps import TenantContext, get_current_context, log_action, require
 
 router = APIRouter(prefix="/api/contracts", tags=["contracts"])
 
@@ -338,10 +338,10 @@ def _apply(db: Session, ctx: TenantContext, row: Contract, data: dict[str, Any])
             raise HTTPException(400, "Укажите номер договора")
         row.number = num
     if "company_id" in data:
-        if not data["company_id"]:
-            raise HTTPException(400, "Выберите контрагента")
-        ensure_owned(db, Company, data["company_id"], tid, "Контрагент")
-        row.company_id = data["company_id"]
+        # Контрагент необязателен (бывает договор без внешней стороны или контрагент ещё не заведён)
+        if data["company_id"]:
+            ensure_owned(db, Company, data["company_id"], tid, "Контрагент")
+        row.company_id = data["company_id"] or None
     if "legal_entity_id" in data or row.legal_entity_id is None:
         row.legal_entity_id = resolve_legal_entity_id(
             db, tid, data.get("legal_entity_id"), current_id=row.legal_entity_id,
@@ -526,8 +526,20 @@ def prefill(
     return out
 
 
+def require_view_or_approver(cid: int, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)) -> TenantContext:
+    """Право на реестр договоров — или участие в согласовании этого договора (финансист без доступа
+    к реестру должен прочитать договор, который ему прислали на согласование)."""
+    from ..core.permissions import user_has
+    from .approvals import is_participant
+    if ctx.membership.is_owner or user_has(ctx.user, ["contracts.view"], tenant_id=ctx.tenant.id):
+        return ctx
+    if is_participant(db, ctx.tenant.id, ctx.user.id, "contract", cid):
+        return ctx
+    raise HTTPException(403, "Недостаточно прав")
+
+
 @router.get("/{cid}", response_model=ContractOut)
-def get_contract(cid: int, ctx: TenantContext = Depends(require("contracts.view")), db: Session = Depends(get_db)):
+def get_contract(cid: int, ctx: TenantContext = Depends(require_view_or_approver), db: Session = Depends(get_db)):
     row = _get(db, ctx, cid)
     from ..core.view_log import log_view
     log_view(db, ctx, "contract", row.id)
@@ -540,8 +552,6 @@ def create_contract(payload: ContractIn, ctx: TenantContext = Depends(require("c
     data = payload.model_dump(exclude_unset=True)
     if not (data.get("number") or "").strip():
         raise HTTPException(400, "Укажите номер договора")
-    if not data.get("company_id"):
-        raise HTTPException(400, "Выберите контрагента")
     status = data.pop("status", None) or "draft"
     row = Contract(
         tenant_id=ctx.tenant.id, number="", contract_type="other", currency="KZT", vat_mode="none",
@@ -619,7 +629,7 @@ def delete_contract(cid: int, ctx: TenantContext = Depends(require("contracts.de
 # =============================================================================
 
 @router.get("/{cid}/files", response_model=list[FileOut])
-def list_files(cid: int, ctx: TenantContext = Depends(require("contracts.view")), db: Session = Depends(get_db)):
+def list_files(cid: int, ctx: TenantContext = Depends(require_view_or_approver), db: Session = Depends(get_db)):
     row = _get(db, ctx, cid)
     return (
         db.query(Document)

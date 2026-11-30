@@ -9,7 +9,7 @@ import {
   CalendarClock, CheckSquare, ChevronDown, Coins, Contact2, Eye, FileSignature, FileText, FolderKanban, Home, Inbox as InboxIcon,
   LayoutGrid, LifeBuoy, ListChecks, LogOut, Mail as MailIcon, Menu, MessageSquare, MessagesSquare, Moon, Network,
   Palmtree, PanelLeftClose, PanelLeftOpen, PenSquare, Phone, PieChart, Plus, Search, Settings, Shield, Star, Sun,
-  Timer as TimerIcon, User as UserIcon, UserCheck, UserPlus, Users, Workflow, X, Zap, CircleDot, Monitor, Globe, Link as LinkIcon,
+  Stamp, Timer as TimerIcon, User as UserIcon, UserCheck, UserPlus, Users, Workflow, X, Zap, CircleDot, Monitor, Globe, Link as LinkIcon,
 } from "lucide-react";
 import clsx from "clsx";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -41,6 +41,7 @@ import { AiAssistantButton } from "./AiAssistant";
 import { LogoMark } from "./Logo";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SETTINGS_TABS, type SettingsPlace } from "@/pages/settings/nav";
+import { useApprovalsCount } from "@/hooks/useApprovals";
 import { useToast } from "./Toast";
 
 type Can = ReturnType<typeof useAuth.getState>["can"];
@@ -57,7 +58,7 @@ type PanelItem = {
   ownerOnly?: boolean;
   /** Владельцу доступно без права code (как в настройках). */
   ownerBypass?: boolean;
-  badge?: "notifications" | "messenger" | "overdue" | "feed";
+  badge?: "notifications" | "messenger" | "overdue" | "feed" | "approvals";
   /** Подзаголовок группы в панели модуля. */
   group?: string;
   /** Подсвечивать пункт и на этих путях (вкладки того же раздела). */
@@ -137,6 +138,7 @@ const MODULES: Module[] = [
     items: [
       { to: "/incoming", label: "Все входящие", icon: InboxIcon },
       { to: "/notifications", label: "Уведомления", icon: Bell, badge: "notifications" },
+      { to: "/approvals", label: "На согласовании", icon: Stamp, badge: "approvals" },
       { to: "/mail", label: "Почта", icon: MailIcon, code: "mail.use" },
       { to: "/inbox", label: "Открытые линии", icon: MessagesSquare, code: "messengers.reply" },
       { to: "/messenger", label: "Чат команды", icon: MessageSquare, code: "messenger.use", badge: "messenger" },
@@ -635,7 +637,9 @@ function PanelBadge({ kind, active }: { kind: NonNullable<PanelItem["badge"]>; a
   const messenger = useMessengerUnread();
   const overdue = useOverdueCount(kind === "overdue");
   const feed = useFeedUnread();
-  const n = kind === "notifications" ? notif : kind === "messenger" ? messenger : kind === "feed" ? feed : overdue;
+  const approvals = useApprovalsCount();
+  const n =
+    kind === "notifications" ? notif : kind === "messenger" ? messenger : kind === "feed" ? feed : kind === "approvals" ? approvals : overdue;
   if (!n) return null;
   return (
     <span
