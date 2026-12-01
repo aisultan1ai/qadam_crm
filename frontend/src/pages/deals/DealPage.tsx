@@ -26,6 +26,8 @@ export default function DealPage() {
   // сами, только если в форме нет несохранённых правок; иначе — предупреждение и выбор за пользователем.
   const [shown, setShown] = useState<PageDeal | null>(null);
   const dirty = useRef(false);
+  // «Отмена» редактирования — пересоздать форму с сохранёнными значениями
+  const [resetN, setResetN] = useState(0);
   const current = shown && data && shown.id === data.id ? shown : null;
   const newer = !!current && !!data && (data.updated_at ?? "") !== (current.updated_at ?? "");
   useEffect(() => {
@@ -68,11 +70,15 @@ export default function DealPage() {
       )}
       <OfftakeDealModal
         // Форма заполняется заново только при смене показанной версии
-        key={current.updated_at ?? current.id}
+        key={`${current.updated_at ?? current.id}-${resetN}`}
         variant="page"
         // Пометка о недостающих документах — всегда по свежим данным (документы прикрепляют без сохранения формы)
         initial={{ ...current, missing_docs: data.missing_docs }}
         onClose={() => {}}
+        onCancelEdit={() => {
+          dirty.current = false;
+          setResetN((x) => x + 1);
+        }}
         onDirtyChange={(d) => {
           dirty.current = d;
         }}

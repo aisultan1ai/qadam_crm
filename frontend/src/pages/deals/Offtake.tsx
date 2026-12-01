@@ -30,6 +30,7 @@ import { useAuth } from "@/store/auth";
 import { useAi } from "@/hooks/useAi";
 import { NumberInput } from "@/components/lib/NumberInput";
 import { QuickCompanyCreate } from "@/components/QuickCompanyCreate";
+import { RecordDocuments } from "@/components/RecordDocuments";
 import { legalEntityOptions, useLegalEntities, type LegalEntityBrief } from "@/hooks/useLegalEntities";
 import {
   startStages, useOfftakeProducts, useOfftakeSettings, type MissingDoc, type OfftakeProduct, type OfftakeSettings,
@@ -849,6 +850,7 @@ export function OfftakeDealModal({
   variant = "modal",
   onSaved,
   onDirtyChange,
+  onCancelEdit,
 }: {
   initial: OfftakeDeal | null;
   onClose: () => void;
@@ -858,11 +860,15 @@ export function OfftakeDealModal({
   onSaved?: () => void;
   /** Есть ли несохранённые правки (для страницы: можно ли тихо подставить новую версию с сервера). */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Страница: «Отмена» в режиме редактирования — вернуть поля к сохранённым значениям. */
+  onCancelEdit?: () => void;
 }) {
   const qc = useQueryClient();
   const toast = useToast();
   const ai = useAi();
   const [tab, setTab] = useState<"terms" | "docs" | "ai">("terms");
+  // Страница контракта: сначала карточка для чтения, форма — по кнопке «Редактировать»
+  const [editing, setEditing] = useState(false);
   const { can, me } = useAuth();
   const isOwner = !!me?.current_tenant?.is_owner;
   const le = useLegalEntities();
@@ -1006,6 +1012,7 @@ export function OfftakeDealModal({
       invalidateDeals(qc);
       if (variant === "page" && initial) {
         toast.success("Контракт сохранён");
+        setEditing(false);
         onSaved?.();
       } else onClose();
     } catch (e) {
@@ -1369,11 +1376,29 @@ export function OfftakeDealModal({
               {[stageLabel, initial.company?.name, initial.owner?.name].filter(Boolean).join(" · ")}
             </p>
           </div>
-          {canEdit && (
-            <Button type="submit" variant="primary" isLoading={isSubmitting}>
-              Сохранить
-            </Button>
-          )}
+          {canEdit &&
+            (editing ? (
+              <div className="flex gap-2">
+                <Button type="button" variant="ghost" onClick={() => (onCancelEdit ? onCancelEdit() : setEditing(false))}>
+                  Отмена
+                </Button>
+                <Button type="submit" variant="primary" isLoading={isSubmitting}>
+                  Сохранить
+                </Button>
+              </div>
+            ) : (
+              <Button
+                type="button"
+                variant="secondary"
+                leftIcon={<Pencil size={14} />}
+                onClick={() => {
+                  setEditing(true);
+                  setTab("terms");
+                }}
+              >
+                Редактировать
+              </Button>
+            ))}
         </div>
 
         {settings && initial.offtake_stage !== "refused" && (
@@ -1421,8 +1446,8 @@ export function OfftakeDealModal({
           ]}
         />
         {/* Вкладки скрываются, а не размонтируются: несохранённые правки в полях не теряются */}
-        <div hidden={tab !== "terms"} className="card p-5">
-          {fields}
+        <div hidden={tab !== "terms"} className={editing ? "card p-5" : undefined}>
+          {editing ? fields : <OfftakeSummary deal={initial} settings={settings} />}
         </div>
         <div hidden={tab !== "docs"}>
           <DealDocuments deal={initial} settings={settings} />
@@ -1475,141 +1500,122 @@ export function OfftakeDealModal({
 
 function DealDocuments({ deal, settings }: { deal: OfftakeDeal; settings: OfftakeSettings | null }) {
   const qc = useQueryClient();
-  const toast = useToast();
-  const confirm = useConfirm();
-  const { can, me } = useAuth();
-  const canUpload = can("files.upload");
-  const canManageAll = can("files.delete");
-  const fileRef = useRef<HTMLInputElement>(null);
-  const [kind, setKind] = useState("nda");
-  const [busy, setBusy] = useState(false);
-  const kinds = settings?.doc_kinds ?? {};
-
-  const { data, isPending } = useQuery({
+  // Все документы контракта (из любых папок) — для отметок «NDA ✓» по правилам стадий
+  const { data } = useQuery({
     queryKey: ["deal-docs", deal.id],
     queryFn: async () => (await api.get<DealDoc[]>("/api/documents", { params: { deal_id: deal.id } })).data,
   });
-
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ["deal-docs", deal.id] });
-    // Пометка «Нет NDA» на карточке и в воронке пересчитывается по документам
-    qc.invalidateQueries({ queryKey: ["deal", deal.id] });
-    qc.invalidateQueries({ queryKey: ["deals"] });
-    qc.invalidateQueries({ queryKey: ["docs"] });
-    qc.invalidateQueries({ queryKey: ["company-docs"] });
-  };
-
-  const upload = async (file: File) => {
-    setBusy(true);
-    try {
-      const fd = new FormData();
-      fd.append("file", file);
-      fd.append("deal_id", String(deal.id));
-      fd.append("doc_kind", kind);
-      await api.post("/api/documents/upload", fd, { headers: { "Content-Type": "multipart/form-data" } });
-      refresh();
-      toast.success("Документ прикреплён");
-    } catch (e) {
-      toast.error("Не удалось загрузить файл", extractApiError(e).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const download = async (d: DealDoc) => {
-    try {
-      const res = await api.get(`/api/documents/${d.id}/download-internal`, { responseType: "blob" });
-      const url = URL.createObjectURL(res.data as Blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = d.name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (e) {
-      toast.error("Не удалось скачать файл", extractApiError(e).message);
-    }
-  };
-
-  const remove = (d: DealDoc) =>
-    confirm({
-      title: "Удалить документ?",
-      message: `«${d.name}» будет удалён из контракта и из раздела «Документы».`,
-      danger: true,
-      confirmLabel: "Удалить",
-      onConfirm: async () => {
-        try {
-          await api.delete(`/api/documents/${d.id}`);
-          refresh();
-        } catch (e) {
-          toast.error("Не удалось удалить", extractApiError(e).message);
-        }
-      },
-    });
-
   const has = (k: string) => (data ?? []).some((d) => d.doc_kind === k);
+  const rules = (settings?.stages ?? []).filter((s) => s.kind === "open" && s.doc_kind);
+  const kinds = settings?.doc_kinds ?? {};
 
   return (
-    <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Документы контракта</div>
-        {canUpload && (
-          <div className="flex items-center gap-2">
-            <select className="input !py-1 text-xs" value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Вид документа">
-              {Object.entries(kinds).map(([k, l]) => (
-                <option key={k} value={k}>
-                  {l}
-                </option>
-              ))}
-            </select>
-            <input
-              ref={fileRef}
-              type="file"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void upload(f);
-                e.target.value = "";
-              }}
-            />
-            <Button type="button" variant="secondary" size="sm" isLoading={busy} leftIcon={<Upload size={13} />} onClick={() => fileRef.current?.click()}>
-              Прикрепить файл
-            </Button>
-          </div>
-        )}
-      </div>
-      <div className="mb-2 flex flex-wrap gap-3 text-xs">
-        <span className={has("nda") ? "text-emerald-700 dark:text-emerald-400" : "text-zinc-500"}>
-          {has("nda") ? "✓" : "○"} NDA — нужен для «NDA подписан»
-        </span>
-        <span className={has("term_sheet") ? "text-emerald-700 dark:text-emerald-400" : "text-zinc-500"}>
-          {has("term_sheet") ? "✓" : "○"} Term Sheet — нужен для «Term Sheet согласован»
-        </span>
-      </div>
-      {isPending ? (
-        <div className="h-10 animate-pulse rounded bg-zinc-100 dark:bg-[#23262D]" />
-      ) : !data || data.length === 0 ? (
-        <div className="text-sm text-zinc-500">Файлов пока нет.</div>
-      ) : (
-        <ul className="divide-y divide-zinc-100 dark:divide-zinc-800">
-          {data.map((d) => (
-            <li key={d.id} className="flex items-center gap-2 py-1.5 text-sm">
-              <FileText size={15} className="shrink-0 text-zinc-400" />
-              <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
-                {(d.doc_kind && kinds[d.doc_kind]) || "Без вида"}
-              </span>
-              <span className="min-w-0 flex-1 truncate">{d.name}</span>
-              <span className="shrink-0 text-xs text-zinc-500">{fmtSize(d.size)}</span>
-              <Button type="button" variant="ghost" size="icon" aria-label="Скачать" onClick={() => download(d)}>
-                <Download size={13} />
-              </Button>
-              {(canManageAll || d.created_by === me?.id) && (
-                <Button type="button" variant="ghost" size="icon" className="text-rose-500" aria-label="Удалить документ" onClick={() => remove(d)}>
-                  <Trash2 size={13} />
-                </Button>
-              )}
-            </li>
+    <div className="space-y-3 rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+      {rules.length > 0 && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
+          {rules.map((r) => (
+            <span key={r.key} className={has(r.doc_kind!) ? "text-emerald-700 dark:text-emerald-400" : r.doc_mode === "warn" ? "text-amber-700 dark:text-amber-400" : "text-zinc-500"}>
+              {has(r.doc_kind!) ? "✓" : "○"} {kinds[r.doc_kind!] ?? r.doc_kind} — {r.doc_mode === "block" ? "нужен" : "желателен"} для «{r.label}»
+            </span>
           ))}
-        </ul>
+        </div>
+      )}
+      <RecordDocuments
+        scope="deal"
+        scopeId={deal.id}
+        kinds={kinds}
+        onChanged={() => {
+          qc.invalidateQueries({ queryKey: ["deal-docs", deal.id] });
+          qc.invalidateQueries({ queryKey: ["deal", deal.id] });
+          qc.invalidateQueries({ queryKey: ["deals"] });
+        }}
+        emptyText="Файлов пока нет. Создайте папки — например, «Переговоры», «Технические условия» — и загрузите документы. Вид (NDA, Term Sheet) указывайте для правил стадий."
+      />
+    </div>
+  );
+}
+
+/** Карточка контракта для чтения: всё, что заполнено в форме, по разделам. */
+function OfftakeSummary({ deal: d, settings }: { deal: OfftakeDeal; settings: OfftakeSettings | null }) {
+  const le = useLegalEntities();
+  const cur = d.currency || "";
+  const per = (u?: string | null) => (u === "pct" ? "%" : ` ${cur}/т`);
+  const n = (v?: number | null) => (v == null ? null : v.toLocaleString("ru-RU"));
+  const price = (() => {
+    switch (d.price_type) {
+      case "fixed":
+        return d.price_value != null ? `${n(d.price_value)} ${cur}/т` : "сумма не указана";
+      case "index":
+        return [d.index_name, d.discount_value != null ? `− ${n(d.discount_value)}${per(d.discount_unit)}` : null].filter(Boolean).join(" ");
+      case "index_diff":
+        return [d.index_name, d.discount_value != null ? `${d.discount_sign === "premium" ? "+ премия" : "− дисконт"} ${n(d.discount_value)}${per(d.discount_unit)}` : null].filter(Boolean).join(" ");
+      case "netback":
+        return [d.index_name, d.netback_costs != null ? `− расходы ${n(d.netback_costs)} ${cur}/т` : null].filter(Boolean).join(" ");
+      case "collar":
+        return `${d.index_name ?? "индекс"}: от ${n(d.price_floor) ?? "—"} до ${n(d.price_cap) ?? "—"} ${cur}/т`;
+      case "cost_plus":
+        return d.cost_margin != null ? `себестоимость + ${n(d.cost_margin)}${d.cost_margin_unit === "per_t" ? ` ${cur}/т` : "%"}` : "себестоимость + наценка";
+      default:
+        return null;
+    }
+  })();
+  const obligation = BUYER_OBLIGATIONS.find((o) => o.key === d.buyer_obligation);
+  const Row = ({ label, children }: { label: string; children: React.ReactNode }) =>
+    children == null || children === "" ? null : (
+      <div className="flex gap-3 py-1.5 text-[13.5px]">
+        <dt className="w-40 shrink-0 text-zinc-500">{label}</dt>
+        <dd className="min-w-0 flex-1">{children}</dd>
+      </div>
+    );
+  const Section = ({ title, children }: { title: string; children: React.ReactNode }) => (
+    <section className="card p-4">
+      <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">{title}</h3>
+      <dl className="divide-y divide-zinc-100 dark:divide-zinc-800">{children}</dl>
+    </section>
+  );
+
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-2">
+      <Section title="Основное">
+        <Row label="Стадия">{settings?.stages.find((s) => s.key === d.offtake_stage)?.label}</Row>
+        <Row label="Вероятность">{`${d.probability} %${d.probability_manual ? " (задана вручную)" : ""}`}</Row>
+        <Row label="Покупатель">
+          {d.company ? (
+            <Link to={`/contacts/companies/${d.company.id}`} className="text-brand-700 hover:underline dark:text-brand-300">
+              {d.company.name}
+            </Link>
+          ) : null}
+        </Row>
+        <Row label="Ответственный">{d.owner?.name}</Row>
+        {le.multi && <Row label="Юрлицо">{d.legal_entity?.short_name}</Row>}
+        <Row label="Ожидаемое закрытие">{d.close_date ? new Date(d.close_date).toLocaleDateString("ru-RU") : null}</Row>
+        {d.offtake_stage === "refused" && (
+          <Row label="Причина отказа">{[d.loss_reason ? LOSS_LABEL[d.loss_reason] ?? d.loss_reason : null, d.loss_comment].filter(Boolean).join(" — ")}</Row>
+        )}
+      </Section>
+      <Section title="Объём">
+        <Row label="Продукт">{d.product?.name}</Row>
+        <Row label="Тонн в год">{n(d.volume_tpy)}</Row>
+        <Row label="Срок">{d.term_years ? `${d.term_years} лет${d.start_year ? `, с ${d.start_year}` : ""}` : null}</Row>
+        <Row label="Общий объём">{d.total_volume != null ? fmtTonnes(d.total_volume) : null}</Row>
+      </Section>
+      <Section title="Обязательство покупателя">
+        <Row label="Вид">{obligation ? <span title={obligation.hint}>{obligation.label}</span> : <span className="text-zinc-400">Не указано</span>}</Row>
+        <Row label="Минимальный объём">{d.min_take_pct != null ? `${n(d.min_take_pct)} % от годового` : null}</Row>
+        <Row label="Плата за недобор">{d.deficiency_fee != null ? `${n(d.deficiency_fee)}${d.deficiency_unit === "pct" ? "% от цены" : ` ${cur}/т недобора`}` : null}</Row>
+      </Section>
+      <Section title="Цена и поставка">
+        <Row label="Тип цены">{PRICE_TYPES.find((t) => t.key === d.price_type)?.label ?? <span className="text-zinc-400">Не указан</span>}</Row>
+        <Row label="Цена">{price}</Row>
+        <Row label="Сумма контракта">{d.amount_cents ? fmtMoney(d.amount_cents, cur) : null}</Row>
+        <Row label="Incoterms">{d.incoterms}</Row>
+        <Row label="Пункт поставки">{d.delivery_point}</Row>
+      </Section>
+      {d.note && (
+        <section className="card p-4 lg:col-span-2">
+          <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-zinc-500">Примечание</h3>
+          <p className="whitespace-pre-line text-[13.5px]">{d.note}</p>
+        </section>
       )}
     </div>
   );

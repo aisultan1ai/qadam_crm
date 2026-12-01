@@ -16,6 +16,7 @@ import { Avatar, EmptyState, Loader } from "@/components/ui";
 import { Button } from "@/components/lib/Button";
 import { DetailLayout, PageHeader, Panel, PropertyList, PropertyRow, Tabs } from "@/components/page";
 import { useAuth } from "@/store/auth";
+import { RecordDocuments } from "@/components/RecordDocuments";
 import { useToast } from "@/components/Toast";
 import { useConfirm } from "@/components/Confirm";
 import { DocumentMetaModal } from "@/components/DocumentMetaModal";
@@ -229,7 +230,11 @@ export default function CompanyCard() {
             {tab === "contacts" && <ContactsTab companyId={company.id} />}
             {tab === "deals" && canDeals && <DealsTab companyId={company.id} />}
             {tab === "contracts" && <CompanyContractsTab companyId={company.id} companyName={company.name} />}
-            {tab === "documents" && <DocumentsTab company={company} />}
+            {tab === "documents" && (
+              <Panel>
+                <RecordDocuments scope="company" scopeId={company.id} emptyText="Загрузите файлы или создайте папки — например, «Уставные», «Сертификаты»." />
+              </Panel>
+            )}
             {tab === "mail" && <MailTab companyId={company.id} />}
             {tab === "timeline" && <TimelineTab companyId={company.id} />}
           </>

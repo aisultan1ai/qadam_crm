@@ -109,6 +109,9 @@ class DocumentFolder(Base):
     name: Mapped[str] = mapped_column(String(200))
     created_by: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # Чья папка (миграция 0064): company | project | contract | deal + id записи; NULL — «Документы компании»
+    scope_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    scope_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class Document(Base):
@@ -147,6 +150,8 @@ class Document(Base):
     doc_kind: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     # Договор, к которому приложен файл (миграция 0056)
     contract_id: Mapped[Optional[int]] = mapped_column(ForeignKey("contracts.id", ondelete="SET NULL"), nullable=True, index=True)
+    # Проект документа (миграция 0064)
+    project_id: Mapped[Optional[int]] = mapped_column(ForeignKey("projects.id", ondelete="SET NULL"), nullable=True, index=True)
 
     # Карточка документа (миграция 0058)
     doc_number: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)

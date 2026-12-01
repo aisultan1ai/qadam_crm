@@ -252,7 +252,14 @@ function MembersRow({ members }: { members: UserBrief[] }) {
   );
 }
 
-function ProjectFormModal({ onClose }: { onClose: () => void }) {
+/** Новый проект или правка существующего (project — со страницы проекта, кнопка «Редактировать»). */
+export function ProjectFormModal({
+  onClose,
+  project,
+}: {
+  onClose: () => void;
+  project?: { id: number; name: string; description?: string | null; color?: string | null; members: { id: number }[] };
+}) {
   const qc = useQueryClient();
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -266,7 +273,14 @@ function ProjectFormModal({ onClose }: { onClose: () => void }) {
   } = useForm<ProjectForm>({
     resolver: zodResolver(projectSchema),
     mode: "onChange",
-    defaultValues: { name: "", description: "", color: "#2A52C4", member_ids: [] },
+    defaultValues: project
+      ? {
+          name: project.name,
+          description: project.description ?? "",
+          color: /^#[0-9a-fA-F]{6}$/.test(project.color ?? "") ? project.color! : "#2A52C4",
+          member_ids: project.members.map((m) => m.id),
+        }
+      : { name: "", description: "", color: "#2A52C4", member_ids: [] },
   });
   const memberIds = watch("member_ids");
   const le = useLegalEntities();
@@ -279,22 +293,30 @@ function ProjectFormModal({ onClose }: { onClose: () => void }) {
 
   const create = useMutation({
     mutationFn: (data: ProjectForm) =>
-      api.post("/api/projects", {
-        name: data.name,
-        description: data.description || null,
-        color: data.color,
-        member_ids: data.member_ids,
-        ...(le.multi && legalId ? { legal_entity_id: legalId } : {}),
-      }),
+      project
+        ? api.patch(`/api/projects/${project.id}`, {
+            name: data.name,
+            description: data.description || null,
+            color: data.color,
+            member_ids: data.member_ids,
+          })
+        : api.post("/api/projects", {
+            name: data.name,
+            description: data.description || null,
+            color: data.color,
+            member_ids: data.member_ids,
+            ...(le.multi && legalId ? { legal_entity_id: legalId } : {}),
+          }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["projects"] });
+      if (project) qc.invalidateQueries({ queryKey: ["project", project.id] });
       onClose();
     },
     onError: (e) => setFormError(extractApiError(e).message),
   });
 
   return (
-    <Modal open onClose={onClose} title="Новый проект" size="md">
+    <Modal open onClose={onClose} title={project ? "Редактировать проект" : "Новый проект"} size="md">
       <form onSubmit={handleSubmit((d) => create.mutate(d))} className="space-y-3">
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">Название</span>
@@ -323,7 +345,7 @@ function ProjectFormModal({ onClose }: { onClose: () => void }) {
             <FieldError msg={errors.color?.message} />
           </label>
         </div>
-        {le.multi && (
+        {le.multi && !project && (
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-neutral-600 dark:text-neutral-400">Юрлицо</span>
             <select
@@ -366,7 +388,7 @@ function ProjectFormModal({ onClose }: { onClose: () => void }) {
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={onClose}>Отмена</Button>
           <Button type="submit" variant="primary" disabled={!isValid || create.isPending}>
-            Создать
+            {project ? "Сохранить" : "Создать"}
           </Button>
         </div>
       </form>

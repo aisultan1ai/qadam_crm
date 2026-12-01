@@ -58,6 +58,7 @@ const AllIncoming = lazy(() => import("@/pages/AllIncoming"));
 const Approvals = lazy(() => import("@/pages/Approvals"));
 const TimeOff = lazy(() => import("@/pages/TimeOff"));
 const DocumentPage = lazy(() => import("@/pages/DocumentPage"));
+const DocumentGroups = lazy(() => import("@/pages/DocumentGroups"));
 const Deals = lazy(() => import("@/pages/Deals"));
 const DealPage = lazy(() => import("@/pages/deals/DealPage"));
 const Reports = lazy(() => import("@/pages/Reports"));
@@ -229,6 +230,8 @@ export default function App() {
         <Route path="objects" element={<ObjectsPage />} />
         <Route path="documents" element={<Documents />} />
         <Route path="documents/:id" element={<DocumentPage />} />
+        <Route path="documents/by/:scope" element={<DocumentGroups />} />
+        <Route path="documents/by/:scope/:id" element={<DocumentGroups />} />
         <Route path="directories" element={<Navigate to="/settings/directories" replace />} />
         <Route path="integrations" element={<Navigate to="/settings/services" replace />} />
         {/* 404 внутри Layout — авторизованный юзер видит sidebar/header */}

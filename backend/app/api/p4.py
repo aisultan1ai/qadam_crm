@@ -377,34 +377,197 @@ class FolderOut(BaseModel):
     parent_id: Optional[int] = None
     name: str
     created_at: datetime
+    scope_type: Optional[str] = None
+    scope_id: Optional[int] = None
+    created_by: Optional[int] = None
 
 
 class FolderCreate(BaseModel):
-    name: str
+    name: str = Field(min_length=1, max_length=200)
     parent_id: Optional[int] = None
+    scope_type: Optional[str] = None  # company | project | contract | deal; нет — «Документы компании»
+    scope_id: Optional[int] = None
+
+
+class FolderPatch(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+
+
+# Документы записи: где лежат и какое право нужно, чтобы их видеть
+DOC_SCOPES: dict[str, tuple[str, str, str]] = {
+    # scope_type: (поле документа, право на просмотр, «что это»)
+    "company": ("company_id", "contacts.view", "Контрагент"),
+    "project": ("project_id", "projects.view", "Проект"),
+    "contract": ("contract_id", "contracts.view", "Договор"),
+    "deal": ("deal_id", "deals.view", "Контракт"),
+}
+
+
+def _scope_model(scope_type: str):
+    from ..models import Contract, Deal
+    return {"company": Company, "project": Project, "contract": Contract, "deal": Deal}[scope_type]
+
+
+def _can_scope(ctx: TenantContext, scope_type: str, db: Optional[Session] = None, scope_id: Optional[int] = None) -> bool:
+    from ..core.permissions import user_has
+    if ctx.membership.is_owner or user_has(ctx.user, [DOC_SCOPES[scope_type][1]], tenant_id=ctx.tenant.id):
+        return True
+    if scope_type == "contract" and db is not None and scope_id:
+        from .approvals import is_participant
+        return is_participant(db, ctx.tenant.id, ctx.user.id, "contract", scope_id)
+    return False
+
+
+def _check_scope(db: Session, ctx: TenantContext, scope_type: Optional[str], scope_id: Optional[int]):
+    """Запись, к которой относятся папки/документы: своей компании и с правом на просмотр."""
+    if scope_type is None:
+        return None
+    if scope_type not in DOC_SCOPES or not scope_id:
+        raise HTTPException(400, "Неизвестный раздел документов")
+    row = db.get(_scope_model(scope_type), scope_id)
+    if not row or row.tenant_id != ctx.tenant.id:
+        raise HTTPException(404, f"{DOC_SCOPES[scope_type][2]} не найден")
+    if not _can_scope(ctx, scope_type, db, scope_id):
+        raise HTTPException(403, "Нет доступа к документам этой записи")
+    return row
+
+
+def _scope_label(scope_type: str, row) -> str:
+    if scope_type == "contract":
+        return f"Договор № {row.number}" + (f" — {row.company.name}" if row.company else "")
+    return getattr(row, "name", None) or getattr(row, "title", None) or f"#{row.id}"
+
+
+def _scope_url(scope_type: str, sid: int) -> str:
+    return {"company": f"/contacts/companies/{sid}", "project": f"/projects/{sid}",
+            "contract": f"/contracts/{sid}", "deal": f"/deals/{sid}"}[scope_type]
+
+
+def _get_folder(db: Session, ctx: TenantContext, fid: int) -> DocumentFolder:
+    f = db.get(DocumentFolder, fid)
+    if not f or f.tenant_id != ctx.tenant.id:
+        raise HTTPException(404, "Папка не найдена")
+    if f.scope_type:
+        _check_scope(db, ctx, f.scope_type, f.scope_id)
+    return f
 
 
 @router.get("/api/documents/folders", response_model=list[FolderOut])
-def list_folders(parent_id: Optional[int] = None, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+def list_folders(
+    parent_id: Optional[int] = None,
+    scope_type: Optional[str] = None,
+    scope_id: Optional[int] = None,
+    ctx: TenantContext = Depends(get_current_context),
+    db: Session = Depends(get_db),
+):
     q = db.query(DocumentFolder).filter(DocumentFolder.tenant_id == ctx.tenant.id)
-    if parent_id is None:
-        q = q.filter(DocumentFolder.parent_id.is_(None))
+    if parent_id is not None:
+        parent = _get_folder(db, ctx, parent_id)
+        q = q.filter(DocumentFolder.parent_id == parent.id)
     else:
-        q = q.filter(DocumentFolder.parent_id == parent_id)
+        q = q.filter(DocumentFolder.parent_id.is_(None))
+        if scope_type:
+            _check_scope(db, ctx, scope_type, scope_id)
+            q = q.filter(DocumentFolder.scope_type == scope_type, DocumentFolder.scope_id == scope_id)
+        else:
+            q = q.filter(DocumentFolder.scope_type.is_(None))
     return q.order_by(DocumentFolder.name).all()
+
+
+@router.get("/api/documents/folders/{fid}/path", response_model=list[FolderOut])
+def folder_path(fid: int, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+    """Цепочка папок от корня до этой — для «хлебных крошек»."""
+    out: list[DocumentFolder] = []
+    f: Optional[DocumentFolder] = _get_folder(db, ctx, fid)
+    while f is not None and len(out) < 20:
+        out.append(f)
+        f = db.get(DocumentFolder, f.parent_id) if f.parent_id else None
+    return list(reversed(out))
 
 
 @router.post("/api/documents/folders", response_model=FolderOut, status_code=201)
 def create_folder(payload: FolderCreate, ctx: TenantContext = Depends(require("files.upload")), db: Session = Depends(get_db)):
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(400, "Укажите название папки")
+    scope_type, scope_id = payload.scope_type, payload.scope_id
     if payload.parent_id:
-        parent = db.get(DocumentFolder, payload.parent_id)
-        if not parent or parent.tenant_id != ctx.tenant.id:
-            raise HTTPException(400, "Папка не найдена")
-    row = DocumentFolder(tenant_id=ctx.tenant.id, parent_id=payload.parent_id, name=payload.name, created_by=ctx.user.id)
+        parent = _get_folder(db, ctx, payload.parent_id)
+        # Подпапка живёт там же, где родитель
+        scope_type, scope_id = parent.scope_type, parent.scope_id
+    else:
+        _check_scope(db, ctx, scope_type, scope_id)
+    row = DocumentFolder(tenant_id=ctx.tenant.id, parent_id=payload.parent_id, name=name, created_by=ctx.user.id,
+                         scope_type=scope_type, scope_id=scope_id if scope_type else None)
     db.add(row)
     db.commit()
     db.refresh(row)
     return row
+
+
+@router.patch("/api/documents/folders/{fid}", response_model=FolderOut)
+def rename_folder(fid: int, payload: FolderPatch, ctx: TenantContext = Depends(require("files.upload")), db: Session = Depends(get_db)):
+    f = _get_folder(db, ctx, fid)
+    f.name = payload.name.strip()
+    if not f.name:
+        raise HTTPException(400, "Укажите название папки")
+    db.commit()
+    db.refresh(f)
+    return f
+
+
+@router.delete("/api/documents/folders/{fid}", response_model=Message)
+def delete_folder(fid: int, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+    from ..core.permissions import user_has
+    f = _get_folder(db, ctx, fid)
+    if not (f.created_by == ctx.user.id or ctx.membership.is_owner or user_has(ctx.user, ["files.delete"], tenant_id=ctx.tenant.id)):
+        raise HTTPException(403, "Удалить папку может её автор или администратор")
+    if db.query(Document.id).filter(Document.folder_id == f.id).first() or \
+            db.query(DocumentFolder.id).filter(DocumentFolder.parent_id == f.id).first():
+        raise HTTPException(400, "Папка не пуста — сначала перенесите или удалите её содержимое")
+    db.delete(f)
+    db.commit()
+    return Message(message="Папка удалена")
+
+
+class DocGroupOut(BaseModel):
+    id: int
+    label: str
+    url: str
+    count: int
+
+
+@router.get("/api/documents/groups", response_model=list[DocGroupOut])
+def document_groups(by: str, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+    """Документы по контрагентам / проектам / договорам / offtake-контрактам: записи, у которых есть документы
+    или свои папки, и сколько в них документов."""
+    if by not in DOC_SCOPES:
+        raise HTTPException(400, "Неизвестная группировка")
+    if not _can_scope(ctx, by):
+        raise HTTPException(403, "Нет доступа")
+    field = getattr(Document, DOC_SCOPES[by][0])
+    q = db.query(field, func.count(Document.id)).filter(Document.tenant_id == ctx.tenant.id, field.isnot(None))
+    if by != "contract":
+        q = q.filter(Document.contract_id.is_(None))  # файлы договоров — только по праву на реестр
+    counts = dict(q.group_by(field).all())
+    for (sid,) in db.query(DocumentFolder.scope_id).filter(
+        DocumentFolder.tenant_id == ctx.tenant.id, DocumentFolder.scope_type == by,
+    ).distinct():
+        counts.setdefault(sid, 0)
+    if not counts:
+        return []
+    model = _scope_model(by)
+    rows = db.query(model).filter(model.tenant_id == ctx.tenant.id, model.id.in_(list(counts))).all()
+    out = [DocGroupOut(id=r.id, label=_scope_label(by, r), url=_scope_url(by, r.id), count=int(counts.get(r.id, 0))) for r in rows]
+    return sorted(out, key=lambda g: g.label.lower())
+
+
+@router.get("/api/documents/scope")
+def document_scope(scope_type: str, scope_id: int, ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+    """Название и ссылка записи — шапка «Документы контрагента …»."""
+    row = _check_scope(db, ctx, scope_type, scope_id)
+    return {"type": scope_type, "id": row.id, "label": _scope_label(scope_type, row), "url": _scope_url(scope_type, row.id),
+            "kind": DOC_SCOPES[scope_type][2]}
 
 
 class DocCompanyBrief(BaseModel):
@@ -431,6 +594,8 @@ class DocOut(BaseModel):
     company_id: Optional[int] = None
     company: Optional[DocCompanyBrief] = None
     deal_id: Optional[int] = None
+    contract_id: Optional[int] = None
+    project_id: Optional[int] = None
     doc_kind: Optional[str] = None
     doc_number: Optional[str] = None
     doc_date: Optional[date] = None
@@ -477,21 +642,41 @@ def list_documents(
     folder_id: Optional[int] = None,
     company_id: Optional[int] = None,
     deal_id: Optional[int] = None,
+    project_id: Optional[int] = None,
+    contract_id: Optional[int] = None,
+    root_only: bool = False,
     ctx: TenantContext = Depends(get_current_context),
     db: Session = Depends(get_db),
 ):
-    # Файлы договоров живут в карточке договора (доступ — по праву contracts.view)
-    q = db.query(Document).filter(Document.tenant_id == ctx.tenant.id, Document.contract_id.is_(None))
-    if deal_id is not None:
-        # Документы сделки — из всех папок
-        q = q.filter(Document.deal_id == deal_id)
-    elif company_id is not None:
-        # Документы контрагента — из всех папок
-        q = q.filter(Document.company_id == company_id)
+    """Без параметров — «Документы компании»: свои файлы вне папок, не привязанные к записям.
+    folder_id — содержимое папки. company_id / deal_id / project_id / contract_id — документы записи
+    (все; с root_only — только лежащие вне папок этой записи)."""
+    q = db.query(Document).filter(Document.tenant_id == ctx.tenant.id)
+    scope = next(((t, v) for t, v in (("deal", deal_id), ("company", company_id), ("project", project_id),
+                                      ("contract", contract_id)) if v is not None), None)
+    if scope and folder_id is None:
+        st, sid = scope
+        if st in ("project", "contract") or root_only:
+            _check_scope(db, ctx, st, sid)
+        if st != "contract":
+            # Файлы договоров живут в карточке договора (доступ — по праву contracts.view)
+            q = q.filter(Document.contract_id.is_(None))
+        q = q.filter(getattr(Document, DOC_SCOPES[st][0]) == sid)
+        if root_only:
+            own = db.query(DocumentFolder.id).filter(
+                DocumentFolder.tenant_id == ctx.tenant.id, DocumentFolder.scope_type == st, DocumentFolder.scope_id == sid,
+            )
+            q = q.filter(or_(Document.folder_id.is_(None), Document.folder_id.notin_(own)))
     elif folder_id is not None:
-        q = q.filter(Document.folder_id == folder_id)
+        f = _get_folder(db, ctx, folder_id)
+        q = q.filter(Document.folder_id == f.id)
+        if f.scope_type != "contract":
+            q = q.filter(Document.contract_id.is_(None))
     else:
-        q = q.filter(Document.folder_id.is_(None))
+        q = q.filter(
+            Document.folder_id.is_(None), Document.contract_id.is_(None), Document.company_id.is_(None),
+            Document.deal_id.is_(None), Document.project_id.is_(None),
+        )
     return q.order_by(Document.updated_at.desc()).limit(500).all()
 
 
@@ -501,6 +686,7 @@ class DocPatch(BaseModel):
     legal_entity_id: Optional[int] = None
     company_id: Optional[int] = None  # 0 — отвязать от контрагента
     deal_id: Optional[int] = None  # 0 — отвязать от сделки
+    project_id: Optional[int] = None  # 0 — отвязать от проекта
     doc_kind: Optional[str] = None  # nda | loi | mou | term_sheet | agreement | other; "" — снять
     doc_number: Optional[str] = Field(default=None, max_length=100)  # "" — снять
     doc_date: Optional[date] = None
@@ -534,6 +720,10 @@ def update_document(did: int, payload: DocPatch, ctx: TenantContext = Depends(ge
         from ..models import Deal
         ensure_owned(db, Deal, data["deal_id"], ctx.tenant.id, "Сделка")
         row.deal_id = data["deal_id"] or None
+    if "project_id" in data:
+        if data["project_id"]:
+            _check_scope(db, ctx, "project", data["project_id"])
+        row.project_id = data["project_id"] or None
     if "doc_kind" in data:
         row.doc_kind = _check_doc_kind(data["doc_kind"])
     if "doc_number" in data:
@@ -560,6 +750,8 @@ async def upload_document(
     legal_entity_id: Optional[int] = Form(None),
     company_id: Optional[int] = Form(None),
     deal_id: Optional[int] = Form(None),
+    project_id: Optional[int] = Form(None),
+    contract_id: Optional[int] = Form(None),
     doc_kind: Optional[str] = Form(None),
     ctx: TenantContext = Depends(require("files.upload")),
     db: Session = Depends(get_db),
@@ -569,9 +761,23 @@ async def upload_document(
     from ..core.tenant_refs import ensure_owned
     from ..models import Deal
     import os
-    ensure_owned(db, DocumentFolder, folder_id, ctx.tenant.id, "Папка")
+    if folder_id:
+        folder = _get_folder(db, ctx, folder_id)
+        # Файл в папке записи — документ этой записи
+        if folder.scope_type == "company" and not company_id:
+            company_id = folder.scope_id
+        elif folder.scope_type == "deal" and not deal_id:
+            deal_id = folder.scope_id
+        elif folder.scope_type == "project" and not project_id:
+            project_id = folder.scope_id
+        elif folder.scope_type == "contract" and not contract_id:
+            contract_id = folder.scope_id
     ensure_owned(db, Company, company_id, ctx.tenant.id, "Контрагент")
     ensure_owned(db, Deal, deal_id, ctx.tenant.id, "Сделка")
+    if project_id:
+        _check_scope(db, ctx, "project", project_id)
+    if contract_id:
+        _check_scope(db, ctx, "contract", contract_id)
     doc_kind = _check_doc_kind(doc_kind)
     if deal_id:
         # Документ сделки по умолчанию наследует её контрагента и юрлицо
@@ -602,6 +808,8 @@ async def upload_document(
         legal_entity_id=le_id,
         company_id=company_id or None,
         deal_id=deal_id or None,
+        project_id=project_id or None,
+        contract_id=contract_id or None,
         doc_kind=doc_kind,
     )
     db.add(row)

@@ -304,8 +304,8 @@ export default function DocumentsPage() {
     <div className="space-y-5">
       <div className="page-header">
         <div>
-          <div className="mb-0.5 text-[12px] text-zinc-500 dark:text-zinc-400">Знания</div>
-          <h1 className="page-title">Документы</h1>
+          <div className="mb-0.5 text-[12px] text-zinc-500 dark:text-zinc-400">Документы</div>
+          <h1 className="page-title">Документы компании</h1>
         </div>
         <div className={clsx("flex items-center gap-2", !canUpload && "hidden")}>
           <Button variant="secondary" leftIcon={<FolderPlus size={15} />} onClick={() => setOpenNewFolder(true)}>

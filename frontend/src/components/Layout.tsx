@@ -5,7 +5,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
-  Activity as ActivityIcon, AlarmClock, ArrowUpCircle, BarChart3, Bell, BookOpen, BookUser, Bot, Boxes, Briefcase, Calendar as CalendarIcon,
+  Activity as ActivityIcon, AlarmClock, FolderOpen, ArrowUpCircle, BarChart3, Bell, BookOpen, BookUser, Bot, Boxes, Briefcase, Calendar as CalendarIcon,
   CalendarClock, CheckSquare, ChevronDown, Coins, Contact2, Eye, FileSignature, FileText, FolderKanban, Home, Inbox as InboxIcon,
   LayoutGrid, LifeBuoy, ListChecks, LogOut, Mail as MailIcon, Menu, MessageSquare, MessagesSquare, Moon, Network,
   Palmtree, PanelLeftClose, PanelLeftOpen, PenSquare, Phone, PieChart, Plus, Search, Settings, Shield, Star, Sun,
@@ -131,6 +131,18 @@ const MODULES: Module[] = [
     ],
   },
   {
+    key: "documents",
+    label: "Документы",
+    icon: FileText,
+    items: [
+      { to: "/documents", label: "Документы компании", icon: FolderOpen, exact: true },
+      { to: "/documents/by/company", label: "Контрагенты", icon: BookUser, code: "contacts.view", group: "По записям" },
+      { to: "/documents/by/project", label: "Проекты", icon: FolderKanban, code: "projects.view", group: "По записям" },
+      { to: "/documents/by/contract", label: "Договоры", icon: FileSignature, code: "contracts.view", group: "По записям" },
+      { to: "/documents/by/deal", label: "Сделки", icon: Coins, code: "deals.view", group: "По записям" },
+    ],
+  },
+  {
     key: "inbox",
     label: "Входящие",
     icon: InboxIcon,
@@ -157,7 +169,6 @@ const MODULES: Module[] = [
     icon: BookOpen,
     items: [
       { to: "/wiki", label: "База знаний", icon: BookOpen, code: "wiki.use" },
-      { to: "/documents", label: "Документы", icon: FileText },
       { to: "/whiteboard", label: "Доски", icon: PenSquare },
     ],
   },
@@ -613,7 +624,7 @@ function PanelLink({ item: i, active }: { item: PanelItem; active: boolean }) {
   const tr = useT();
   const dealsTitle = useDealsTitle();
   const Icon = i.icon;
-  const label = i.to === "/deals" ? dealsTitle : i.label;
+  const label = i.to === "/deals" || i.to === "/documents/by/deal" ? dealsTitle : i.label;
   return (
     <Link
       to={i.to}

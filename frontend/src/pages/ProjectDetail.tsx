@@ -6,8 +6,8 @@ import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  AlertTriangle, CalendarDays, CheckCircle2, GanttChart, LayoutGrid, List as ListIcon, ListTodo,
-  Landmark, MessageSquare, PieChart, Plus, Users,
+  AlertTriangle, CalendarDays, CheckCircle2, FileText, GanttChart, LayoutGrid, List as ListIcon, ListTodo,
+  Landmark, MessageSquare, Pencil, PieChart, Plus, Users,
 } from "lucide-react";
 
 import { api, extractApiError } from "@/api/client";
@@ -18,8 +18,10 @@ import { Avatar, EmptyState, Loader } from "@/components/ui";
 import { PageHeader, Panel, PropertyList, PropertyRow, Tabs } from "@/components/page";
 import { Button } from "@/components/lib/Button";
 import { useAuth } from "@/store/auth";
+import { RecordDocuments } from "@/components/RecordDocuments";
 import { FavoriteButton } from "@/hooks/useFavorites";
 import { CalendarView, KanbanBoard, TaskFormModal } from "./Tasks";
+import { ProjectFormModal } from "./Projects";
 import { GroupByButton, GroupedListView, type ListPerms } from "./tasks/GroupedListView";
 import { GROUP_BY_OPTIONS, type GroupBy } from "./tasks/grouping";
 import { TaskDrawer } from "./tasks/TaskDrawer";
@@ -28,8 +30,8 @@ import { fetchAllUsers } from "@/lib/users";
 const GanttView = lazy(() => import("./ProjectGantt").then((m) => ({ default: m.GanttView })));
 
 type ProjectChannelInfo = { id: number; kind: string; project_id: number | null };
-type ProjectView = "list" | "board" | "calendar" | "gantt" | "overview";
-const VIEWS: ProjectView[] = ["list", "board", "calendar", "gantt", "overview"];
+type ProjectView = "list" | "board" | "calendar" | "gantt" | "overview" | "documents";
+const VIEWS: ProjectView[] = ["list", "board", "calendar", "gantt", "overview", "documents"];
 const GROUP_BY_STORAGE_KEY = "project:group-by";
 const TASKS_LIMIT = 200;
 
@@ -40,7 +42,9 @@ export default function ProjectDetail() {
   const nav = useNavigate();
   const [sp, setSp] = useSearchParams();
   const [openNew, setOpenNew] = useState(false);
+  const [editProject, setEditProject] = useState(false);
   const canCreate = can("tasks.create");
+  const canEditProject = can("projects.update");
 
   const rawView = sp.get("view") as ProjectView | null;
   const view: ProjectView = rawView && VIEWS.includes(rawView) ? rawView : "list";
@@ -149,6 +153,11 @@ export default function ProjectDetail() {
         subtitle={project.description || undefined}
         actions={
           <>
+            {canEditProject && (
+              <Button variant="ghost" onClick={() => setEditProject(true)}>
+                <Pencil size={15} /> Редактировать
+              </Button>
+            )}
             {projectChannel && (
               <Button variant="secondary" onClick={() => nav(`/messenger/${projectChannel.id}`)}>
                 <MessageSquare size={15} /> Чат проекта
@@ -173,16 +182,21 @@ export default function ProjectDetail() {
           { key: "calendar", label: "Календарь", icon: CalendarDays },
           { key: "gantt", label: "Ганта", icon: GanttChart },
           { key: "overview", label: "Обзор", icon: PieChart },
+          { key: "documents", label: "Документы", icon: FileText },
         ]}
       />
 
-      {list.length >= TASKS_LIMIT && view !== "overview" && (
+      {list.length >= TASKS_LIMIT && view !== "overview" && view !== "documents" && (
         <p className="text-[13px] text-amber-700 dark:text-amber-300">
           Показаны первые {TASKS_LIMIT} задач проекта. Полный список с фильтрами — в разделе «Задачи».
         </p>
       )}
 
-      {view === "overview" ? (
+      {view === "documents" ? (
+        <Panel>
+          <RecordDocuments scope="project" scopeId={project.id} emptyText="Загрузите файлы проекта или создайте папки — например, «Проектная документация», «Акты»." />
+        </Panel>
+      ) : view === "overview" ? (
         <Overview project={project} stats={stats} />
       ) : isLoading ? (
         <Loader />
@@ -230,6 +244,7 @@ export default function ProjectDetail() {
         <TaskFormModal projects={[project]} users={users ?? []} defaultProjectId={projectId} onClose={() => setOpenNew(false)} />
       )}
       {openTaskId && <TaskDrawer taskId={openTaskId} onClose={closeTask} />}
+      {editProject && <ProjectFormModal project={project} onClose={() => setEditProject(false)} />}
     </div>
   );
 }

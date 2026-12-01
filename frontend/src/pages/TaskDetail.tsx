@@ -271,6 +271,9 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
 
   const [comment, setComment] = useState("");
   const [newCheck, setNewCheck] = useState("");
+  // Сначала карточка для чтения; поля задачи меняются после «Редактировать» (сохранение — автоматически).
+  // Статус, чек-лист, комментарии, напоминания и вложения доступны и в просмотре — это работа с задачей.
+  const [editing, setEditing] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [titleInitialized, setTitleInitialized] = useState(false);
 
@@ -356,7 +359,7 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
               <input
                 className="min-w-0 flex-1 rounded-md border-0 bg-transparent px-1 py-0.5 -mx-1 text-[22px] font-semibold tracking-[-0.01em] outline-none hover:bg-zinc-100 focus:bg-white focus:ring-2 focus:ring-brand-500/30 disabled:cursor-default disabled:opacity-100 disabled:hover:bg-transparent dark:hover:bg-[#23262D] dark:focus:bg-[#1B1E23]"
                 value={titleDraft}
-                disabled={!canEditTitle}
+                disabled={!canEditTitle || !editing}
                 onChange={(e) => setTitleDraft(e.target.value)}
                 onBlur={() => titleSave.flush()}
                 onKeyDown={(e) => {
@@ -372,6 +375,16 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1">
+            {(can("tasks.update") || can("tasks.assign") || can("tasks.change_priority")) &&
+              (editing ? (
+                <Button size="sm" variant="primary" leftIcon={<Check size={14} />} onClick={() => setEditing(false)}>
+                  Готово
+                </Button>
+              ) : (
+                <Button size="sm" variant="secondary" leftIcon={<Pencil size={13} />} onClick={() => setEditing(true)}>
+                  Редактировать
+                </Button>
+              ))}
             <FavoriteButton entity="task" id={taskId} />
             <TaskTimerButton taskId={taskId} />
           </div>
@@ -418,12 +431,17 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
       <div className="min-w-0 space-y-5">
         <div className="card p-5">
           <h3 className="card-title mb-3">Общее описание задачи</h3>
-          <TextareaAuto
-            disabled={!can("tasks.update")}
-            initial={task.description || ""}
-            onSave={(v) => patch.mutate({ description: v })}
-            placeholder="Добавьте описание…"
-          />
+          {editing && can("tasks.update") ? (
+            <TextareaAuto
+              initial={task.description || ""}
+              onSave={(v) => patch.mutate({ description: v })}
+              placeholder="Добавьте описание…"
+            />
+          ) : task.description ? (
+            <p className="whitespace-pre-line break-words text-[14px] leading-relaxed text-zinc-800 dark:text-zinc-200">{task.description}</p>
+          ) : (
+            <p className="text-[13.5px] text-zinc-400">Описание не заполнено</p>
+          )}
         </div>
 
         <div className="card p-5">
@@ -586,6 +604,9 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
             </SidebarField>
 
             <SidebarField icon={<Calendar size={14} />} label="Дата начала">
+              {!editing ? (
+                <ViewText>{task.start_date ? fmtDateShort(task.start_date) : null}</ViewText>
+              ) : (
               <DatePicker
                 withTime
                 hideTime
@@ -596,10 +617,13 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 onChange={(v) => patch.mutate({ start_date: v ? new Date(v).toISOString() : null })}
                 aria-label="Дата начала"
               />
+              )}
             </SidebarField>
 
             <SidebarField icon={<Calendar size={14} />} label="Дата завершения">
-              {canSetDeadline(task, me) ? (
+              {canSetDeadline(task, me) && !editing ? (
+                <ViewText>{task.deadline ? fmtDateShort(task.deadline) : null}</ViewText>
+              ) : canSetDeadline(task, me) ? (
                 <DatePicker
                   withTime
                   hideTime
@@ -623,6 +647,15 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
             </SidebarField>
 
             <SidebarField icon={<FolderKanban size={14} />} label="Проект">
+              {!editing ? (
+                <ViewText>
+                  {task.project_id ? (
+                    <Link to={`/projects/${task.project_id}`} className="text-brand-700 hover:underline dark:text-brand-300">
+                      {projects?.find((p) => p.id === task.project_id)?.name ?? "Проект"}
+                    </Link>
+                  ) : null}
+                </ViewText>
+              ) : (
               <select
                 className="input !h-8 !py-0 text-[13px]"
                 disabled={!can("tasks.update")}
@@ -632,9 +665,13 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 <option value="">—</option>
                 {projects?.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
+              )}
             </SidebarField>
 
             <SidebarField icon={<UserIcon size={14} />} label="Исполнители">
+              {!editing ? (
+                <ViewUsers users={(task.assignees ?? []) as UserBrief[]} empty="Не назначено" />
+              ) : (
               <UserMultiSelect
                 value={(task.assignees ?? []) as UserBrief[]}
                 options={(users ?? []) as UserBrief[]}
@@ -643,9 +680,13 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 placeholder="Добавить исполнителя"
                 emptyText="Не назначено"
               />
+              )}
             </SidebarField>
 
             <SidebarField icon={<Eye size={14} />} label="Аудиторы">
+              {!editing ? (
+                <ViewUsers users={(task.auditors ?? []) as UserBrief[]} empty="—" />
+              ) : (
               <UserMultiSelect
                 value={(task.auditors ?? []) as UserBrief[]}
                 options={(users ?? []) as UserBrief[]}
@@ -655,9 +696,13 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 emptyText="—"
                 size="sm"
               />
+              )}
             </SidebarField>
 
             <SidebarField icon={<Users size={14} />} label="Участники">
+              {!editing ? (
+                <ViewUsers users={(task.participants ?? []) as UserBrief[]} empty="—" />
+              ) : (
               <UserMultiSelect
                 value={(task.participants ?? []) as UserBrief[]}
                 options={(users ?? []) as UserBrief[]}
@@ -667,9 +712,13 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 emptyText="—"
                 size="sm"
               />
+              )}
             </SidebarField>
 
             <SidebarField icon={<Flag size={14} />} label="Приоритет">
+              {!editing ? (
+                <PriorityChip priority={task.priority} />
+              ) : (
               <div className="flex items-center gap-2">
                 <select
                   className="input !h-8 !py-0 flex-1 text-[13px]"
@@ -683,6 +732,7 @@ export default function TaskDetail({ taskId: propTaskId, embedded = false }: { t
                 </select>
                 <PriorityChip priority={task.priority} />
               </div>
+              )}
             </SidebarField>
 
             <SidebarField icon={<UserCircle2 size={14} />} label="Постановщик">
@@ -898,6 +948,25 @@ function ChecklistRow({
           <X size={14} />
         </Button>
       )}
+    </div>
+  );
+}
+
+/** Значение свойства в режиме просмотра. */
+function ViewText({ children }: { children: React.ReactNode }) {
+  return <span className="text-[13px]">{children ?? <span className="text-zinc-400">—</span>}</span>;
+}
+
+function ViewUsers({ users, empty }: { users: UserBrief[]; empty: string }) {
+  if (users.length === 0) return <span className="text-[13px] text-zinc-400">{empty}</span>;
+  return (
+    <div className="flex flex-wrap gap-x-3 gap-y-1">
+      {users.map((u) => (
+        <span key={u.id} className="inline-flex items-center gap-1.5 text-[13px]">
+          <Avatar name={u.name} url={u.avatar_url} size={20} />
+          {u.name}
+        </span>
+      ))}
     </div>
   );
 }
