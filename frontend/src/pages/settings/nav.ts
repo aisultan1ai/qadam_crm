@@ -19,6 +19,8 @@ export type SettingsTab = {
   label: string;
   icon: LucideIcon;
   place: SettingsPlace;
+  /** Показать ещё и в настройках этих модулей (тот же раздел, тот же адрес). */
+  also?: SettingsPlace[];
   /** Группа в «Настройках компании». */
   group?: "Компания" | "Доступ" | "Тариф и сервисы";
   /** Только владелец компании. */
@@ -33,7 +35,7 @@ export const SETTINGS_TABS: SettingsTab[] = [
   // Страницы открыты всем (юрлица нужны в формах), но в меню — только тем, кто ими управляет
   { to: "legal-entities", label: "Юрлица", icon: Landmark, place: "company", group: "Компания", perm: "settings.dictionaries" },
   { to: "directories", label: "Справочники", icon: BookText, place: "company", group: "Компания", perm: "settings.dictionaries" },
-  { to: "approvals", label: "Маршруты согласования", icon: GitBranch, place: "company", group: "Компания", perm: "approvals.manage_routes" },
+  { to: "approvals", label: "Маршруты согласования", icon: GitBranch, place: "company", group: "Компания", perm: "approvals.manage_routes", also: ["crm"] },
   { to: "roles", label: "Роли и права", icon: Save, place: "company", group: "Доступ", perm: "roles.manage" },
   { to: "security", label: "Безопасность", icon: Shield, place: "company", group: "Доступ", perm: "settings.system" },
   { to: "api", label: "API", icon: KeyRound, place: "company", group: "Доступ", perm: "settings.system" },
@@ -65,5 +67,5 @@ export function settingsTabVisible(t: SettingsTab, can: (code: string) => boolea
 }
 
 export function settingsTabsFor(place: SettingsPlace): SettingsTab[] {
-  return SETTINGS_TABS.filter((t) => t.place === place);
+  return SETTINGS_TABS.filter((t) => t.place === place || t.also?.includes(place));
 }

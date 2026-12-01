@@ -29,6 +29,7 @@ import { FilterSelect, SearchInput, Segmented, Tabs, Toolbar } from "@/component
 import { useAuth } from "@/store/auth";
 import { useAi } from "@/hooks/useAi";
 import { NumberInput } from "@/components/lib/NumberInput";
+import { QuickCompanyCreate } from "@/components/QuickCompanyCreate";
 import { legalEntityOptions, useLegalEntities, type LegalEntityBrief } from "@/hooks/useLegalEntities";
 import {
   startStages, useOfftakeProducts, useOfftakeSettings, type MissingDoc, type OfftakeProduct, type OfftakeSettings,
@@ -862,13 +863,19 @@ export function OfftakeDealModal({
   const toast = useToast();
   const ai = useAi();
   const [tab, setTab] = useState<"terms" | "docs" | "ai">("terms");
-  const { can } = useAuth();
+  const { can, me } = useAuth();
+  const isOwner = !!me?.current_tenant?.is_owner;
   const le = useLegalEntities();
   const { settings } = useOfftakeSettings();
   const products = useOfftakeProducts();
   const [serverError, setServerError] = useState<string | null>(null);
   const [legalId, setLegalId] = useState<number | null>(initial?.legal_entity_id ?? null);
   const [companyId, setCompanyId] = useState<number | null>(initial?.company_id ?? null);
+  // Покупателя можно создать прямо в форме (название и БИН)
+  const [newBuyer, setNewBuyer] = useState(false);
+  const [knownBuyer, setKnownBuyer] = useState<{ id: number; label: string } | null>(
+    initial?.company ? { id: initial.company.id, label: initial.company.name } : null,
+  );
   // Вероятность: null — по стадии; число — задана вручную
   const [manualProb, setManualProb] = useState<number | null>(initial?.probability_manual ? initial.probability : null);
   const [probReset, setProbReset] = useState(false);
@@ -1085,13 +1092,37 @@ export function OfftakeDealModal({
           <div className="grid gap-3 md:grid-cols-2">
             {can("contacts.view") && (
               <FormField label="Покупатель">
-                <RecordPicker
-                  target="company"
-                  value={companyId}
-                  known={initial?.company ? [{ id: initial.company.id, label: initial.company.name }] : []}
-                  onChange={(v) => setCompanyId(typeof v === "number" ? v : null)}
-                  placeholder="Найдите компанию по названию"
-                />
+                {newBuyer ? (
+                  <QuickCompanyCreate
+                    onCancel={() => setNewBuyer(false)}
+                    onCreated={(co) => {
+                      setKnownBuyer({ id: co.id, label: co.name });
+                      setCompanyId(co.id);
+                      setNewBuyer(false);
+                    }}
+                  />
+                ) : (
+                  <div className="space-y-1">
+                    <RecordPicker
+                      // Новый покупатель — пересоздать поле, чтобы оно показало его название
+                      key={knownBuyer?.id ?? "none"}
+                      target="company"
+                      value={companyId}
+                      known={knownBuyer ? [knownBuyer] : []}
+                      onChange={(v) => setCompanyId(typeof v === "number" ? v : null)}
+                      placeholder="Найдите компанию по названию"
+                    />
+                    {canEdit && (can("contacts.create") || isOwner) && (
+                      <button
+                        type="button"
+                        className="text-[12.5px] font-medium text-brand-700 hover:underline dark:text-brand-300"
+                        onClick={() => setNewBuyer(true)}
+                      >
+                        + Новый покупатель
+                      </button>
+                    )}
+                  </div>
+                )}
               </FormField>
             )}
             {le.multi && (
@@ -1157,9 +1188,9 @@ export function OfftakeDealModal({
               >
                 <select className="input" {...register("buyer_obligation")}>
                   <option value="">Не указано</option>
-                  {BUYER_OBLIGATIONS.map((o, i) => (
+                  {BUYER_OBLIGATIONS.map((o) => (
                     <option key={o.key} value={o.key}>
-                      {i + 1}. {o.label}
+                      {o.label}
                     </option>
                   ))}
                 </select>
@@ -1189,9 +1220,9 @@ export function OfftakeDealModal({
               <FormField label="Тип цены" className="md:col-span-3" hint={PRICE_TYPES.find((t) => t.key === priceType)?.hint}>
                 <select className="input" {...register("price_type")}>
                   <option value="">Не указан</option>
-                  {PRICE_TYPES.map((t, i) => (
+                  {PRICE_TYPES.map((t) => (
                     <option key={t.key} value={t.key}>
-                      {i + 7}. {t.label}
+                      {t.label}
                     </option>
                   ))}
                 </select>

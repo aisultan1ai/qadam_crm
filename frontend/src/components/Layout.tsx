@@ -83,7 +83,7 @@ type Module = {
 };
 
 const settingsItems = (place: SettingsPlace): PanelItem[] =>
-  SETTINGS_TABS.filter((t) => t.place === place).map((t) => ({
+  SETTINGS_TABS.filter((t) => t.place === place || t.also?.includes(place)).map((t) => ({
     to: `/settings/${t.to}`,
     label: t.label,
     icon: t.icon,

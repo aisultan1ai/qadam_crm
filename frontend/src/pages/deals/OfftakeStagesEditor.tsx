@@ -7,7 +7,7 @@
  */
 import { useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import clsx from "clsx";
 
 import { api, extractApiError } from "@/api/client";
@@ -29,6 +29,8 @@ export function OfftakeStagesEditor({ settings, canEdit }: { settings: OfftakeSe
   const [rows, setRows] = useState<Row[]>(() => toRows(original));
   const [moves, setMoves] = useState<Record<string, string>>({});
   const [err, setErr] = useState<string | null>(null);
+  // Сначала — список для чтения; редактор открывается кнопкой «Изменить»
+  const [editing, setEditing] = useState(false);
 
   const open = rows.filter((r) => r.kind === "open");
   const final = rows.filter((r) => r.kind !== "open");
@@ -75,6 +77,7 @@ export function OfftakeStagesEditor({ settings, canEdit }: { settings: OfftakeSe
       qc.invalidateQueries({ queryKey: ["deal"] });
       setRows(toRows(s.stages));
       setMoves({});
+      setEditing(false);
       toast.success("Стадии сохранены");
     },
     onError: (e) => setErr(extractApiError(e).message),
@@ -90,6 +93,56 @@ export function OfftakeStagesEditor({ settings, canEdit }: { settings: OfftakeSe
 
   const docOptions = Object.entries(settings.doc_kinds);
   const targets = rows.filter((r) => r.key && r.kind !== "lost");
+
+  if (!editing) {
+    const openStages = original.filter((s) => s.kind === "open");
+    return (
+      <div className="space-y-3">
+        <ol className="divide-y divide-zinc-100 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-700">
+          {original.map((s) => {
+            const n = s.kind === "open" ? openStages.indexOf(s) + 1 : null;
+            return (
+              <li key={s.key} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 text-[13.5px]">
+                <span className="w-5 text-right tabular-nums text-zinc-400">{n ? `${n}.` : ""}</span>
+                <span
+                  className={clsx(
+                    "min-w-0 flex-1 font-medium",
+                    s.kind === "won" && "text-emerald-700 dark:text-emerald-400",
+                    s.kind === "lost" && "text-zinc-500",
+                  )}
+                >
+                  {s.label}
+                </span>
+                {s.doc_kind && (
+                  <span
+                    className={clsx(
+                      "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[12px]",
+                      s.doc_mode === "block"
+                        ? "bg-zinc-100 text-zinc-700 dark:bg-white/5 dark:text-zinc-300"
+                        : "bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300",
+                    )}
+                    title={s.doc_mode === "block" ? "Без документа перейти нельзя" : "Перейти можно, контракт подсветится «нет документа»"}
+                  >
+                    <FileText size={12} />
+                    {settings.doc_kinds[s.doc_kind] ?? s.doc_kind} · {s.doc_mode === "block" ? "обязателен" : "подсветить"}
+                  </span>
+                )}
+                {s.deals_count > 0 && <span className="text-[12px] tabular-nums text-zinc-400">{s.deals_count} шт.</span>}
+                <span className="w-12 text-right tabular-nums text-zinc-500">{s.probability} %</span>
+              </li>
+            );
+          })}
+        </ol>
+        {canEdit ? (
+          <Button size="sm" variant="secondary" leftIcon={<Pencil size={13} />} onClick={() => setEditing(true)}>
+            Изменить стадии
+          </Button>
+        ) : (
+          <p className="text-xs text-zinc-500">Менять стадии может сотрудник с правом «Управление справочниками».</p>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3">
@@ -229,27 +282,24 @@ export function OfftakeStagesEditor({ settings, canEdit }: { settings: OfftakeSe
       )}
 
       <FormError msg={err} />
-      {canEdit ? (
-        dirty && (
-          <div className="flex gap-2">
-            <Button isLoading={save.isPending} onClick={submit}>
-              Сохранить стадии
-            </Button>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setRows(toRows(original));
-                setMoves({});
-                setErr(null);
-              }}
-            >
-              Отменить
-            </Button>
-          </div>
-        )
-      ) : (
-        <p className="text-xs text-zinc-500">Менять стадии может сотрудник с правом «Управление справочниками».</p>
-      )}
+      <div className="flex gap-2">
+        {dirty && (
+          <Button isLoading={save.isPending} onClick={submit}>
+            Сохранить стадии
+          </Button>
+        )}
+        <Button
+          variant="ghost"
+          onClick={() => {
+            setRows(toRows(original));
+            setMoves({});
+            setErr(null);
+            setEditing(false);
+          }}
+        >
+          {dirty ? "Отменить" : "Готово"}
+        </Button>
+      </div>
     </div>
   );
 }
