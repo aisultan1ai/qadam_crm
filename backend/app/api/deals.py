@@ -9,10 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..database import get_db
 from ..models import Company, Contact, Deal, DealStage, DealStatus
 from ..models.deal import (
-    STAGE_PROBABILITY, DEAL_DOC_KINDS, INCOTERMS, LOSS_REASONS, OFFTAKE_REQUIRED_DOCS, OFFTAKE_STAGE_LABEL,
+    BUYER_OBLIGATIONS, OBLIGATIONS_WITH_MIN_TAKE, PRICE_TYPES,
+    STAGE_PROBABILITY, DEAL_DOC_KINDS, OfftakeStageDef, INCOTERMS, LOSS_REASONS, OFFTAKE_REQUIRED_DOCS, OFFTAKE_STAGE_LABEL,
     OFFTAKE_STAGE_ORDER, OFFTAKE_STAGE_PROBABILITY, OFFTAKE_TO_SALES_STAGE, DealPipeline, OfftakeProduct, OfftakeStage,
 )
 from ..models.p4 import Document
+from ..core import offtake_stages as OS
 from ..models.tenant import Tenant
 from ..core.tenant_refs import ensure_member, ensure_owned
 from ..core.legal_entities import resolve_legal_entity_id
@@ -73,7 +75,9 @@ class DealOut(BaseModel):
     legal_entity: Optional[LegalEntityBrief] = None
     # Offtake
     pipeline: str = "sales"
-    offtake_stage: Optional[OfftakeStage] = None
+    offtake_stage: Optional[str] = None
+    # Документы, которых не хватает по правилам стадий (подсветка «нет NDA»); только offtake
+    missing_docs: list[dict] = []
     probability_manual: bool = False
     loss_reason: Optional[str] = None
     loss_comment: Optional[str] = None
@@ -88,24 +92,44 @@ class DealOut(BaseModel):
     index_name: Optional[str] = None
     discount_value: Optional[float] = None
     discount_unit: Optional[str] = None
+    discount_sign: Optional[str] = None
+    price_floor: Optional[float] = None
+    price_cap: Optional[float] = None
+    netback_costs: Optional[float] = None
+    cost_margin: Optional[float] = None
+    cost_margin_unit: Optional[str] = None
+    buyer_obligation: Optional[str] = None
+    min_take_pct: Optional[float] = None
+    deficiency_fee: Optional[float] = None
+    deficiency_unit: Optional[str] = None
     incoterms: Optional[str] = None
     delivery_point: Optional[str] = None
 
 
 class OfftakeFields(BaseModel):
     """Поля offtake-сделки. В PATCH явный null очищает поле."""
-    offtake_stage: Optional[OfftakeStage] = None
+    offtake_stage: Optional[str] = Field(default=None, max_length=30)  # ключ стадии компании
     loss_reason: Optional[str] = None  # price | volume | timing | logistics | other
     loss_comment: Optional[str] = Field(default=None, max_length=5000)
     product_id: Optional[int] = None
     volume_tpy: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e14"))
     term_years: Optional[int] = Field(default=None, ge=1, le=100)
     start_year: Optional[int] = Field(default=None, ge=1900, le=2200)
-    price_type: Optional[str] = None  # fixed | index
+    price_type: Optional[str] = None  # см. PRICE_TYPES
     price_value: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
     index_name: Optional[str] = Field(default=None, max_length=200)
     discount_value: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
     discount_unit: Optional[str] = None  # per_t (за тонну, в валюте сделки) | pct (% от индекса)
+    discount_sign: Optional[str] = None  # discount | premium
+    price_floor: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
+    price_cap: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
+    netback_costs: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
+    cost_margin: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
+    cost_margin_unit: Optional[str] = None  # per_t | pct
+    buyer_obligation: Optional[str] = None  # см. BUYER_OBLIGATIONS
+    min_take_pct: Optional[Decimal] = Field(default=None, ge=0, le=100)
+    deficiency_fee: Optional[Decimal] = Field(default=None, ge=0, le=Decimal("1e12"))
+    deficiency_unit: Optional[str] = None  # per_t | pct
     incoterms: Optional[str] = None
     delivery_point: Optional[str] = Field(default=None, max_length=300)
 
@@ -183,7 +207,9 @@ def list_deals(
     if pipeline is not None:
         q = q.filter(Deal.pipeline == pipeline.value)
     q = q.order_by(Deal.order_index.asc(), Deal.created_at.desc())
-    return paginate(q, pagination)
+    page = paginate(q, pagination)
+    attach_missing_docs(db, ctx.tenant.id, page.items)
+    return page
 
 
 @router.get("/forecast", response_model=ForecastOut)
@@ -228,29 +254,36 @@ def forecast(
 # Offtake
 # =============================================================================
 
-def _stage_index(stage: str) -> int:
-    return [s.value for s in OFFTAKE_STAGE_ORDER].index(stage)
+def _deal_doc_kinds(db: Session, tenant_id: int, deal_ids: list[int]) -> dict[int, set[str]]:
+    out: dict[int, set[str]] = {i: set() for i in deal_ids}
+    if not deal_ids:
+        return out
+    for did, kind in db.query(Document.deal_id, Document.doc_kind).filter(
+        Document.tenant_id == tenant_id, Document.deal_id.in_(deal_ids), Document.doc_kind.isnot(None),
+    ):
+        out.setdefault(did, set()).add(kind)
+    return out
 
 
-def _check_required_docs(db: Session, tenant_id: int, deal_id: Optional[int], target: str) -> None:
-    """В «NDA подписан» и дальше — только с файлом NDA, в «Term Sheet согласован» и дальше — с Term Sheet.
-    «Отказ» документов не требует."""
-    if target == OfftakeStage.refused.value:
+def _check_required_docs(db: Session, tenant_id: int, deal_id: Optional[int], target: str, stages=None) -> None:
+    """Правила стадий компании: документ с режимом «без него нельзя» нужен для входа в стадию и все следующие.
+    Режим «предупреждать» переход не останавливает. «Отказ» документов не требует."""
+    stages = stages or OS.stages(db, tenant_id)
+    kinds = _deal_doc_kinds(db, tenant_id, [deal_id])[deal_id] if deal_id else set()
+    need = OS.blocking_missing(stages, target, kinds)
+    if need:
+        raise HTTPException(400, f"Чтобы перейти в «{OS.label(stages, target)}», прикрепите к контракту файл {need}")
+
+
+def attach_missing_docs(db: Session, tenant_id: int, rows: list[Deal]) -> None:
+    """Проставить сделкам missing_docs (для подсветки «нет NDA») — одним запросом на список."""
+    offt = [r for r in rows if r.pipeline == DealPipeline.offtake.value]
+    if not offt:
         return
-    ti = _stage_index(target)
-    for stage, kind in OFFTAKE_REQUIRED_DOCS:
-        if ti < _stage_index(stage):
-            continue
-        has = False
-        if deal_id:
-            has = db.query(Document.id).filter(
-                Document.tenant_id == tenant_id, Document.deal_id == deal_id, Document.doc_kind == kind,
-            ).first() is not None
-        if not has:
-            raise HTTPException(
-                400,
-                f"Чтобы перейти в «{OFFTAKE_STAGE_LABEL[target]}», прикрепите к сделке файл {DEAL_DOC_KINDS[kind]}",
-            )
+    stages = OS.stages(db, tenant_id)
+    kinds = _deal_doc_kinds(db, tenant_id, [r.id for r in offt])
+    for r in offt:
+        r.missing_docs = OS.missing_docs(stages, r.offtake_stage, kinds.get(r.id, set()))
 
 
 def _apply_offtake(
@@ -270,10 +303,21 @@ def _apply_offtake(
     """
     if data.get("product_id"):
         ensure_owned(db, OfftakeProduct, data["product_id"], ctx.tenant.id, "Продукт")
-    if data.get("price_type") not in (None, "fixed", "index"):
+    if data.get("price_type") not in (None, "", *PRICE_TYPES.keys()):
         raise HTTPException(400, "Неизвестный тип цены")
     if data.get("discount_unit") not in (None, "per_t", "pct"):
         raise HTTPException(400, "Скидка указывается за тонну или в процентах")
+    if data.get("discount_sign") not in (None, "", "discount", "premium"):
+        raise HTTPException(400, "Укажите дисконт или премию")
+    for f in ("cost_margin_unit", "deficiency_unit"):
+        if data.get(f) not in (None, "", "per_t", "pct"):
+            raise HTTPException(400, "Указывается за тонну или в процентах")
+    if data.get("buyer_obligation") not in (None, "", *BUYER_OBLIGATIONS.keys()):
+        raise HTTPException(400, "Неизвестный вид обязательства покупателя")
+    floor_v = data.get("price_floor", row.price_floor)
+    cap_v = data.get("price_cap", row.price_cap)
+    if floor_v is not None and cap_v is not None and Decimal(floor_v) > Decimal(cap_v):
+        raise HTTPException(400, "Нижняя граница цены больше верхней")
     if data.get("incoterms") is not None:
         data["incoterms"] = str(data["incoterms"]).strip().upper() or None
         if data["incoterms"] is not None and data["incoterms"] not in INCOTERMS:
@@ -281,11 +325,15 @@ def _apply_offtake(
     if data.get("loss_reason") not in (None, *LOSS_REASONS.keys()):
         raise HTTPException(400, "Неизвестная причина отказа")
 
-    target = data.pop("offtake_stage", None)
-    target_v = target.value if isinstance(target, OfftakeStage) else target
+    stages = OS.stages(db, ctx.tenant.id)
+    target_v = data.pop("offtake_stage", None)
+    if target_v is not None and target_v not in OS.keys(stages):
+        raise HTTPException(400, "Такой стадии нет — обновите страницу")
 
     for f in ("product_id", "volume_tpy", "term_years", "start_year", "price_type", "price_value", "index_name",
-              "discount_value", "discount_unit", "incoterms", "delivery_point", "loss_reason", "loss_comment"):
+              "discount_value", "discount_unit", "discount_sign", "price_floor", "price_cap", "netback_costs",
+              "cost_margin", "cost_margin_unit", "buyer_obligation", "min_take_pct", "deficiency_fee", "deficiency_unit",
+              "incoterms", "delivery_point", "loss_reason", "loss_comment"):
         if f in data:
             v = data[f]
             if isinstance(v, str):
@@ -293,6 +341,13 @@ def _apply_offtake(
             if f == "product_id" and v == 0:
                 v = None
             setattr(row, f, v)
+
+    # Минимальный объём и плата за недобор имеют смысл только для take-or-pay
+    if row.buyer_obligation not in OBLIGATIONS_WITH_MIN_TAKE:
+        row.min_take_pct = None
+    if row.buyer_obligation != "take_or_pay_deficiency":
+        row.deficiency_fee = None
+        row.deficiency_unit = None
 
     # Общий объём считает сервер
     if row.volume_tpy is not None and row.term_years:
@@ -304,28 +359,30 @@ def _apply_offtake(
         cents = (Decimal(row.total_volume) * Decimal(row.price_value) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
         row.amount_cents = min(int(cents), 10**17)
 
+    if row.offtake_stage is not None and row.offtake_stage not in OS.keys(stages):
+        row.offtake_stage = OS.first_open(stages)  # стадию удалили, а контракт остался — на первую
     if target_v is not None and target_v != row.offtake_stage:
-        _check_required_docs(db, ctx.tenant.id, row.id, target_v)
-        if target_v != OfftakeStage.refused.value and row.offtake_stage == OfftakeStage.refused.value:
+        _check_required_docs(db, ctx.tenant.id, row.id, target_v, stages)
+        if target_v != OS.LOST and row.offtake_stage == OS.LOST:
             # Сделка вернулась в работу — причина отказа больше не актуальна
             row.loss_reason = None
             row.loss_comment = None
         row.offtake_stage = target_v
-        row.stage = OFFTAKE_TO_SALES_STAGE[target_v]
+        row.stage = OS.sales_stage(stages, target_v)
         row.status = (
-            DealStatus.won.value if target_v == OfftakeStage.signed.value
-            else DealStatus.lost.value if target_v == OfftakeStage.refused.value
+            DealStatus.won.value if target_v == OS.WON
+            else DealStatus.lost.value if target_v == OS.LOST
             else DealStatus.open.value
         )
 
-    if row.offtake_stage == OfftakeStage.refused.value:
+    if row.offtake_stage == OS.LOST:
         if not row.loss_reason:
             raise HTTPException(400, "Укажите причину отказа")
         if row.loss_reason == "other" and not (row.loss_comment or "").strip():
             raise HTTPException(400, "Опишите причину отказа в комментарии")
 
-    stage_default = OFFTAKE_STAGE_PROBABILITY[row.offtake_stage]
-    if row.offtake_stage in (OfftakeStage.signed.value, OfftakeStage.refused.value) or probability_auto:
+    stage_default = OS.probability(stages, row.offtake_stage)
+    if row.offtake_stage in OS.FINAL or probability_auto:
         row.probability = stage_default
         row.probability_manual = False
     elif probability is not None:
@@ -340,6 +397,10 @@ class OfftakeStageOut(BaseModel):
     key: str
     label: str
     probability: int
+    kind: str = "open"  # open | won | lost
+    doc_kind: Optional[str] = None
+    doc_mode: str = "block"  # block | warn
+    deals_count: int = 0
 
 
 class OfftakeSettingsOut(BaseModel):
@@ -354,12 +415,23 @@ class OfftakeSettingsIn(BaseModel):
     enabled: bool
 
 
-def _offtake_settings(tenant: Tenant) -> OfftakeSettingsOut:
+def _offtake_settings(tenant: Tenant, db: Session) -> OfftakeSettingsOut:
+    from sqlalchemy import func as _f
+    counts = dict(
+        db.query(Deal.offtake_stage, _f.count(Deal.id))
+        .filter(Deal.tenant_id == tenant.id, Deal.pipeline == DealPipeline.offtake.value)
+        .group_by(Deal.offtake_stage)
+        .all()
+    )
     return OfftakeSettingsOut(
         enabled=bool(tenant.offtake_enabled),
         stages=[
-            OfftakeStageOut(key=s.value, label=OFFTAKE_STAGE_LABEL[s.value], probability=OFFTAKE_STAGE_PROBABILITY[s.value])
-            for s in OFFTAKE_STAGE_ORDER
+            OfftakeStageOut(
+                key=s.key, label=s.label, probability=OS.probability([s], s.key) if s.key in OS.FINAL else s.probability,
+                kind="won" if s.key == OS.WON else "lost" if s.key == OS.LOST else "open",
+                doc_kind=s.doc_kind, doc_mode=s.doc_mode or "block", deals_count=int(counts.get(s.key, 0)),
+            )
+            for s in OS.stages(db, tenant.id)
         ],
         loss_reasons=LOSS_REASONS,
         doc_kinds=DEAL_DOC_KINDS,
@@ -368,8 +440,108 @@ def _offtake_settings(tenant: Tenant) -> OfftakeSettingsOut:
 
 
 @router.get("/offtake/settings", response_model=OfftakeSettingsOut)
-def get_offtake_settings(ctx: TenantContext = Depends(get_current_context)):
-    return _offtake_settings(ctx.tenant)
+def get_offtake_settings(ctx: TenantContext = Depends(get_current_context), db: Session = Depends(get_db)):
+    return _offtake_settings(ctx.tenant, db)
+
+
+class StageIn(BaseModel):
+    key: Optional[str] = Field(default=None, max_length=30)  # нет — новая стадия
+    label: str = Field(min_length=1, max_length=100)
+    probability: int = Field(default=0, ge=0, le=100)
+    doc_kind: Optional[str] = None
+    doc_mode: str = "block"
+
+
+class StagesIn(BaseModel):
+    # Открытые стадии по порядку + «Подписан» и «Отказ» (их можно только переименовать)
+    stages: list[StageIn]
+    # Удаляемая стадия → в какую перенести её контракты
+    moves: dict[str, str] = {}
+
+
+@router.put("/offtake/stages", response_model=OfftakeSettingsOut)
+def save_offtake_stages(
+    payload: StagesIn,
+    ctx: TenantContext = Depends(require("settings.dictionaries")),
+    db: Session = Depends(get_db),
+):
+    """Стадии компании: добавить, переименовать, переставить, удалить (с переносом контрактов),
+    вероятность и правило документа (block — без него нельзя, warn — предупреждать)."""
+    current = OS.stages(db, ctx.tenant.id)
+    by_key = {s.key: s for s in current}
+    open_in = [s for s in payload.stages if s.key not in OS.FINAL]
+    final_in = {s.key: s for s in payload.stages if s.key in OS.FINAL}
+    if not open_in:
+        raise HTTPException(400, "Нужна хотя бы одна рабочая стадия")
+    if len(open_in) > OS.MAX_OPEN_STAGES:
+        raise HTTPException(400, f"Не больше {OS.MAX_OPEN_STAGES} стадий")
+    labels = [s.label.strip().lower() for s in payload.stages]
+    if any(not x for x in labels):
+        raise HTTPException(400, "У стадии должно быть название")
+    if len(set(labels)) != len(labels):
+        raise HTTPException(400, "Названия стадий повторяются")
+    for s in open_in:
+        if s.key is not None and s.key not in by_key:
+            raise HTTPException(400, "Стадия не найдена — обновите страницу")
+        if s.doc_kind not in (None, "", *DEAL_DOC_KINDS.keys()):
+            raise HTTPException(400, "Неизвестный вид документа")
+        if s.doc_mode not in ("block", "warn"):
+            raise HTTPException(400, "Правило документа: «без него нельзя» или «предупреждать»")
+
+    kept = {s.key for s in open_in if s.key}
+    removed = [k for k in by_key if k not in OS.FINAL and k not in kept]
+    # Контракты удаляемых стадий — в выбранные стадии
+    for k in removed:
+        n = db.query(Deal.id).filter(Deal.tenant_id == ctx.tenant.id, Deal.offtake_stage == k).count()
+        if not n:
+            continue
+        dst = payload.moves.get(k)
+        if not dst or dst == k or (dst not in kept and dst not in OS.FINAL):
+            raise HTTPException(400, f"В стадии «{by_key[k].label}» есть контракты ({n}) — выберите, куда их перенести")
+        if dst == OS.LOST:
+            raise HTTPException(400, "Контракты нельзя перенести в «Отказ» без причины — выберите рабочую стадию")
+
+    for i, s in enumerate(open_in):
+        row = by_key.get(s.key) if s.key else None
+        if row is None:
+            row = OfftakeStageDef(tenant_id=ctx.tenant.id, key=OS.new_key())
+            db.add(row)
+        row.label = s.label.strip()
+        row.probability = s.probability
+        row.position = i
+        row.doc_kind = s.doc_kind or None
+        row.doc_mode = s.doc_mode
+    for k in OS.FINAL:
+        if k in final_in:
+            by_key[k].label = final_in[k].label.strip()
+            by_key[k].position = 900 + OS.FINAL.index(k)
+    db.flush()
+
+    new_stages = OS.stages(db, ctx.tenant.id)
+    for k in removed:
+        dst = payload.moves.get(k)
+        if dst:
+            for d in db.query(Deal).filter(Deal.tenant_id == ctx.tenant.id, Deal.offtake_stage == k).all():
+                d.offtake_stage = dst
+                d.stage = OS.sales_stage(new_stages, dst)
+                d.status = DealStatus.won.value if dst == OS.WON else DealStatus.open.value
+                if dst == OS.WON or not d.probability_manual:
+                    d.probability = OS.probability(new_stages, dst)
+                    d.probability_manual = False
+        db.query(OfftakeStageDef).filter(OfftakeStageDef.tenant_id == ctx.tenant.id, OfftakeStageDef.key == k).delete(
+            synchronize_session=False)
+    # Вероятность по стадии у контрактов без своей вероятности — по новым значениям
+    for d in db.query(Deal).filter(
+        Deal.tenant_id == ctx.tenant.id, Deal.pipeline == DealPipeline.offtake.value,
+        Deal.probability_manual.is_(False), Deal.offtake_stage.notin_(list(OS.FINAL)),
+    ).all():
+        d.probability = OS.probability(new_stages, d.offtake_stage)
+        d.stage = OS.sales_stage(new_stages, d.offtake_stage)
+    log_action(db, tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="update", entity="offtake_stages",
+               entity_id=None, detail=" → ".join(s.label for s in new_stages if s.key not in removed))
+    db.commit()
+    db.expire_all()
+    return _offtake_settings(ctx.tenant, db)
 
 
 @router.put("/offtake/settings", response_model=OfftakeSettingsOut)
@@ -386,7 +558,7 @@ def set_offtake_settings(
     )
     db.commit()
     db.refresh(tenant)
-    return _offtake_settings(tenant)
+    return _offtake_settings(tenant, db)
 
 
 class ProductOut(BaseModel):
@@ -559,7 +731,7 @@ def create_deal(
             row.currency = "USD"
         data = payload.model_dump(include=set(OFFTAKE_FIELD_NAMES), exclude_unset=True)
         if data.get("offtake_stage") is None:
-            data["offtake_stage"] = OfftakeStage.initial_contact
+            data["offtake_stage"] = OS.first_open(OS.stages(db, ctx.tenant.id))
         row.probability_manual = False
         _apply_offtake(db, ctx, row, data, probability=payload.probability, probability_auto=False)
     db.add(row)
@@ -575,6 +747,7 @@ def get_deal(did: int, ctx: TenantContext = Depends(require("deals.view")), db: 
     row = db.get(Deal, did)
     if not row or row.tenant_id != ctx.tenant.id:
         raise HTTPException(404, "Сделка не найдена")
+    attach_missing_docs(db, ctx.tenant.id, [row])
     return row
 
 
@@ -613,6 +786,7 @@ def update_deal(
         log_action(db, tenant_id=ctx.tenant.id, user_id=ctx.user.id, action="update", entity="deal", entity_id=row.id)
         db.commit()
         db.refresh(row)
+        attach_missing_docs(db, ctx.tenant.id, [row])
         return row
 
     if changed_stage:

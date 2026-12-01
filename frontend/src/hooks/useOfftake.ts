@@ -2,19 +2,35 @@ import { useQuery } from "@tanstack/react-query";
 
 import { api } from "@/api/client";
 
-export type OfftakeStage =
-  | "initial_contact"
-  | "materials_sent"
-  | "nda_signed"
-  | "loi_mou"
-  | "term_sheet"
-  | "agreement_draft"
-  | "signed"
-  | "refused";
+/** Ключ стадии: у компании свои стадии (настройки offtake); «signed» и «refused» есть всегда. */
+export type OfftakeStage = string;
+
+export type OfftakeStageDef = {
+  key: OfftakeStage;
+  label: string;
+  probability: number;
+  /** open — рабочая стадия; won — «Подписан»; lost — «Отказ» */
+  kind: "open" | "won" | "lost";
+  /** Документ для входа в стадию и все следующие */
+  doc_kind: string | null;
+  /** block — без документа нельзя; warn — можно, но контракт подсвечивается */
+  doc_mode: "block" | "warn";
+  deals_count: number;
+};
+
+/** Документ, которого не хватает по правилам стадий (подсветка «Нет NDA»). */
+export type MissingDoc = { kind: string; label: string; stage: string; mode: "block" | "warn" };
+
+/** Стадии, с которых можно начать новый контракт: рабочие стадии до первой, где документ обязателен. */
+export function startStages(stages: OfftakeStageDef[]): OfftakeStageDef[] {
+  const open = stages.filter((s) => s.kind === "open");
+  const firstBlock = open.findIndex((s) => s.doc_kind && s.doc_mode === "block");
+  return firstBlock < 0 ? open : open.slice(0, Math.max(1, firstBlock));
+}
 
 export type OfftakeSettings = {
   enabled: boolean;
-  stages: { key: OfftakeStage; label: string; probability: number }[];
+  stages: OfftakeStageDef[];
   loss_reasons: Record<string, string>;
   doc_kinds: Record<string, string>;
   incoterms: string[];

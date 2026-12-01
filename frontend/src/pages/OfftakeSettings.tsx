@@ -15,6 +15,7 @@ import { SettingsRow, SettingsSection } from "@/components/page";
 import { Loader } from "@/components/ui";
 import { useAuth } from "@/store/auth";
 import { useOfftakeProducts, useOfftakeSettings, type OfftakeProduct } from "@/hooks/useOfftake";
+import { OfftakeStagesEditor } from "./deals/OfftakeStagesEditor";
 
 export default function OfftakeSettings() {
   const qc = useQueryClient();
@@ -62,23 +63,10 @@ export default function OfftakeSettings() {
         </SettingsRow>
         {enabled && settings && (
           <SettingsRow
-            label="Стадии и вероятность"
-            hint="Вероятность подставляется по стадии. Если в сделке указать свою, смена стадии её не меняет. «Подписан» — всегда 100 %, «Отказ» — 0 %."
+            label="Стадии"
+            hint="Свои стадии воронки: название, порядок и вероятность по стадии. У стадии можно задать документ — «без него нельзя» не пустит контракт дальше, «подсветить» пропустит, но пометит контракт красным, пока документ не прикрепят. Правило действует на эту стадию и все следующие."
           >
-            <ol className="space-y-1 text-sm">
-              {settings.stages.map((s, i) => (
-                <li key={s.key} className="flex items-center justify-between gap-3">
-                  <span>
-                    <span className="mr-2 tabular-nums text-zinc-400">{i + 1}.</span>
-                    {s.label}
-                  </span>
-                  <span className="tabular-nums text-zinc-500">{s.probability} %</span>
-                </li>
-              ))}
-            </ol>
-            <div className="mt-2 text-xs text-zinc-500">
-              Перейти в «NDA подписан» и дальше можно только с прикреплённым файлом NDA, в «Term Sheet согласован» и дальше — с файлом Term Sheet.
-            </div>
+            <OfftakeStagesEditor settings={settings} canEdit={canDict} />
           </SettingsRow>
         )}
       </SettingsSection>

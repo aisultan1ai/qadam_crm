@@ -70,7 +70,8 @@ export default function DealPage() {
         // Форма заполняется заново только при смене показанной версии
         key={current.updated_at ?? current.id}
         variant="page"
-        initial={current}
+        // Пометка о недостающих документах — всегда по свежим данным (документы прикрепляют без сохранения формы)
+        initial={{ ...current, missing_docs: data.missing_docs }}
         onClose={() => {}}
         onDirtyChange={(d) => {
           dirty.current = d;

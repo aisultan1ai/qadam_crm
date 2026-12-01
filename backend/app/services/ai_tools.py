@@ -23,7 +23,7 @@ from ..core.permissions import user_has
 from ..core.task_scope import apply_task_scope, can_list_tasks
 from ..models import Article, Company, Contract, Deal, Project, Task
 from ..models.contract import CONTRACT_STATUSES
-from ..models.deal import OFFTAKE_STAGE_LABEL, DealPipeline, DealStage, DealStatus, OfftakeStage
+from ..models.deal import DealPipeline, DealStage, DealStatus, OfftakeStageDef
 from ..models.task import TaskStatus, task_assignees
 
 log = logging.getLogger("qadam.ai.tools")
@@ -147,9 +147,13 @@ def search_deals(db: Session, ctx, seen: Seen, *, pipeline: Optional[str] = None
     q = db.query(Deal).filter(Deal.tenant_id == ctx.tenant.id)
     if pipeline in (DealPipeline.sales.value, DealPipeline.offtake.value):
         q = q.filter(Deal.pipeline == pipeline)
+    # Стадии offtake у каждой компании свои: ключ → название (и поиск по названию стадии)
+    off_labels = {k: lbl for k, lbl in db.query(OfftakeStageDef.key, OfftakeStageDef.label).filter(
+        OfftakeStageDef.tenant_id == ctx.tenant.id)}
     if stage:
-        if stage in {s.value for s in OfftakeStage}:
-            q = q.filter(Deal.offtake_stage == stage)
+        by_label = {lbl.lower(): k for k, lbl in off_labels.items()}
+        if stage in off_labels or stage.lower() in by_label:
+            q = q.filter(Deal.offtake_stage == (stage if stage in off_labels else by_label[stage.lower()]))
         elif stage in {s.value for s in DealStage}:
             q = q.filter(Deal.stage == stage)
     if status in {s.value for s in DealStatus}:
@@ -168,7 +172,7 @@ def search_deals(db: Session, ctx, seen: Seen, *, pipeline: Optional[str] = None
             "id": d.id,
             "title": _cut(d.title, 200),
             "pipeline": d.pipeline,
-            "stage": OFFTAKE_STAGE_LABEL.get(d.offtake_stage or "", None) if d.pipeline == "offtake" else DEAL_STAGE_LABEL.get(d.stage, d.stage),
+            "stage": off_labels.get(d.offtake_stage or "") if d.pipeline == "offtake" else DEAL_STAGE_LABEL.get(d.stage, d.stage),
             "status": d.status,
             "amount": round((d.amount_cents or 0) / 100, 2),
             "currency": d.currency,
@@ -328,8 +332,8 @@ TOOLS: dict[str, dict] = {
                        "стадиях, суммах, сделках без движения N дней.",
         "schema": _schema({
             "pipeline": {"type": "string", "enum": ["sales", "offtake"]},
-            "stage": {"type": "string", "enum": [s.value for s in DealStage] + [s.value for s in OfftakeStage],
-                      "description": "Стадия: для sales — new…lost, для offtake — initial_contact…refused"},
+            "stage": {**_STR, "description": "Стадия: для sales — new, qualified, proposal, negotiation, won, lost; "
+                                               "для offtake — название стадии компании (например «NDA подписан»)"},
             "status": {"type": "string", "enum": ["open", "won", "lost"]},
             "stale_days": {"type": "integer", "description": "Открытые сделки без изменений дольше стольких дней"},
             "query": {**_STR, "description": "Текст в названии сделки или компании-клиента"},

@@ -12,7 +12,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react"
 import { Link, useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Controller, useForm } from "react-hook-form";
-import {
+import { AlertTriangle,
   Copy, Download, FileSignature, FileText, KanbanSquare, List, Mail, Pencil, Plus, Sparkles, Trash2, Upload,
 } from "lucide-react";
 import clsx from "clsx";
@@ -28,9 +28,11 @@ import { useConfirm } from "@/components/Confirm";
 import { FilterSelect, SearchInput, Segmented, Tabs, Toolbar } from "@/components/page";
 import { useAuth } from "@/store/auth";
 import { useAi } from "@/hooks/useAi";
+import { NumberInput } from "@/components/lib/NumberInput";
 import { legalEntityOptions, useLegalEntities, type LegalEntityBrief } from "@/hooks/useLegalEntities";
 import {
-  useOfftakeProducts, useOfftakeSettings, type OfftakeProduct, type OfftakeSettings, type OfftakeStage,
+  startStages, useOfftakeProducts, useOfftakeSettings, type MissingDoc, type OfftakeProduct, type OfftakeSettings,
+  type OfftakeStage, type OfftakeStageDef,
 } from "@/hooks/useOfftake";
 import type { Page } from "@/types";
 
@@ -52,6 +54,8 @@ export type OfftakeDeal = {
   pipeline: string;
   offtake_stage?: OfftakeStage | null;
   loss_reason?: string | null;
+  /** Документы, которых не хватает по правилам стадий (подсветка «Нет NDA») */
+  missing_docs?: MissingDoc[];
   loss_comment?: string | null;
   product_id?: number | null;
   product?: { id: number; name: string } | null;
@@ -59,11 +63,21 @@ export type OfftakeDeal = {
   term_years?: number | null;
   start_year?: number | null;
   total_volume?: number | null;
-  price_type?: "fixed" | "index" | null;
+  price_type?: PriceType | null;
   price_value?: number | null;
   index_name?: string | null;
   discount_value?: number | null;
   discount_unit?: "per_t" | "pct" | null;
+  discount_sign?: "discount" | "premium" | null;
+  price_floor?: number | null;
+  price_cap?: number | null;
+  netback_costs?: number | null;
+  cost_margin?: number | null;
+  cost_margin_unit?: "per_t" | "pct" | null;
+  buyer_obligation?: BuyerObligation | null;
+  min_take_pct?: number | null;
+  deficiency_fee?: number | null;
+  deficiency_unit?: "per_t" | "pct" | null;
   incoterms?: string | null;
   delivery_point?: string | null;
   created_at: string;
@@ -78,16 +92,32 @@ type DealDoc = {
   created_at: string;
 };
 
-const STAGE_TONE: Record<OfftakeStage, string> = {
-  initial_contact: "border-t-indigo-500",
-  materials_sent: "border-t-violet-500",
-  nda_signed: "border-t-sky-500",
-  loi_mou: "border-t-cyan-500",
-  term_sheet: "border-t-amber-500",
-  agreement_draft: "border-t-orange-500",
-  signed: "border-t-emerald-500",
-  refused: "border-t-zinc-400",
-};
+const OPEN_TONES = [
+  "border-t-indigo-500", "border-t-violet-500", "border-t-sky-500", "border-t-cyan-500",
+  "border-t-teal-500", "border-t-amber-500", "border-t-orange-500", "border-t-rose-400",
+];
+function stageTone(st: OfftakeStageDef, idx: number) {
+  if (st.kind === "won") return "border-t-emerald-500";
+  if (st.kind === "lost") return "border-t-zinc-400";
+  return OPEN_TONES[idx % OPEN_TONES.length];
+}
+
+/** Красная пометка «Нет NDA» — документа не хватает по правилам стадий. */
+export function MissingDocsBadge({ docs, compact = false }: { docs?: MissingDoc[]; compact?: boolean }) {
+  if (!docs || docs.length === 0) return null;
+  return (
+    <span
+      className={clsx(
+        "inline-flex items-center gap-1 rounded bg-rose-50 font-medium text-rose-700 dark:bg-rose-500/15 dark:text-rose-300",
+        compact ? "px-1.5 py-0.5 text-[10.5px]" : "px-2 py-0.5 text-xs",
+      )}
+      title={docs.map((d) => `${d.label} — нужен со стадии «${d.stage}»`).join("; ")}
+    >
+      <AlertTriangle size={compact ? 11 : 12} />
+      Нет {docs.map((d) => d.label).join(", ")}
+    </span>
+  );
+}
 
 // Цвета продуктов на графике — в постоянном порядке справочника, не по рангу
 const PRODUCT_COLORS = [
@@ -283,7 +313,10 @@ export function OfftakeView({ onOpen, onCreate }: { onOpen: (d: OfftakeDeal) => 
         </div>
       ) : view === "kanban" ? (
         <div className="overflow-x-auto pb-2">
-          <div className="grid min-w-[1400px] grid-cols-8 gap-3">
+          <div
+            className="grid gap-3"
+            style={{ gridTemplateColumns: `repeat(${stages.length}, minmax(180px, 1fr))`, minWidth: stages.length * 190 }}
+          >
             {stages.map((st, idx) => {
               const items = grouped.get(st.key) ?? [];
               const vol = items.reduce((s, d) => s + (d.volume_tpy ?? 0), 0);
@@ -305,7 +338,7 @@ export function OfftakeView({ onOpen, onCreate }: { onOpen: (d: OfftakeDeal) => 
                   }}
                   className={clsx(
                     "flex min-h-[220px] flex-col rounded-lg border border-t-2 border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-[#1B1E23]",
-                    STAGE_TONE[st.key],
+                    stageTone(st, idx),
                     dragOver === st.key && "ring-2 ring-brand-400",
                   )}
                 >
@@ -329,7 +362,7 @@ export function OfftakeView({ onOpen, onCreate }: { onOpen: (d: OfftakeDeal) => 
                         multiLegal={le.multi}
                         canUpdate={canUpdate}
                         canDelete={canDelete}
-                        nextStage={idx < 6 ? stages[idx + 1] : undefined}
+                        nextStage={st.kind === "open" && stages[idx + 1]?.kind !== "lost" ? stages[idx + 1] : undefined}
                         onOpen={() => onOpen(d)}
                         onDelete={() => askDelete(d)}
                         onNext={(s) => moveTo(d, s)}
@@ -372,7 +405,14 @@ export function OfftakeView({ onOpen, onCreate }: { onOpen: (d: OfftakeDeal) => 
                     </button>
                     {d.company && <div className="text-xs text-zinc-500">{d.company.name}</div>}
                   </td>
-                  <td className="table-cell">{stageLabel(settings, d.offtake_stage)}</td>
+                  <td className="table-cell">
+                    {stageLabel(settings, d.offtake_stage)}
+                    {d.missing_docs && d.missing_docs.length > 0 && (
+                      <div className="mt-0.5">
+                        <MissingDocsBadge docs={d.missing_docs} compact />
+                      </div>
+                    )}
+                  </td>
                   <td className="table-cell">{d.product?.name ?? "—"}</td>
                   <td className="table-cell text-right tabular-nums">{d.volume_tpy != null ? d.volume_tpy.toLocaleString("ru-RU") : "—"}</td>
                   <td className="table-cell text-right tabular-nums">{d.term_years ?? "—"}</td>
@@ -468,6 +508,11 @@ function OfftakeCard({
         </div>
       )}
       {multiLegal && d.legal_entity && <div className="mt-0.5 truncate text-xs text-zinc-500">Юрлицо: {d.legal_entity.short_name}</div>}
+      {d.missing_docs && d.missing_docs.length > 0 && (
+        <div className="mt-1">
+          <MissingDocsBadge docs={d.missing_docs} compact />
+        </div>
+      )}
       {d.offtake_stage === "refused" && d.loss_reason && (
         <div className="mt-1 text-xs text-rose-600 dark:text-rose-400">Отказ: {LOSS_LABEL[d.loss_reason] ?? d.loss_reason}</div>
       )}
@@ -738,6 +783,31 @@ function ContractedVolumeChart() {
 // Карточка offtake-контракта
 // ---------------------------------------------------------------------------
 
+export type PriceType = "fixed" | "index" | "index_diff" | "netback" | "collar" | "cost_plus";
+export type BuyerObligation =
+  | "hell_or_high_water" | "take_or_pay" | "take_or_pay_deficiency" | "take_and_pay" | "take_if_offered" | "best_efforts";
+
+/** Обязательство покупателя: название и одна строка — что это значит. */
+export const BUYER_OBLIGATIONS: { key: BuyerObligation; label: string; hint: string }[] = [
+  { key: "hell_or_high_water", label: "Hell-or-high-water", hint: "Покупатель платит в любом случае — даже при форс-мажоре и сбоях на своей стороне." },
+  { key: "take_or_pay", label: "Take-or-pay", hint: "Покупатель оплачивает минимальный объём, даже если не забрал его." },
+  { key: "take_or_pay_deficiency", label: "Take-or-pay с платой за недобор (deficiency fee)", hint: "За недобранный до минимума объём — отдельная плата за недобор, обычно ниже полной цены." },
+  { key: "take_and_pay", label: "Take-and-pay", hint: "Покупатель платит только за фактически принятый объём." },
+  { key: "take_if_offered", label: "Take-if-offered / take-if-delivered", hint: "Обязан принять и оплатить, только если продавец предложил или поставил продукт." },
+  { key: "best_efforts", label: "Рамочный / best efforts", hint: "Твёрдого обязательства по объёму нет — стороны прилагают разумные усилия." },
+];
+
+/** Тип цены: название и одна строка — как считается. */
+export const PRICE_TYPES: { key: PriceType; label: string; hint: string }[] = [
+  { key: "fixed", label: "Фиксированная цена", hint: "Цена за тонну на весь срок контракта." },
+  { key: "index", label: "Индексная цена", hint: "Цена равна котировке выбранного индекса." },
+  { key: "index_diff", label: "Индекс с дисконтом или премией", hint: "Котировка индекса минус дисконт или плюс премия." },
+  { key: "netback", label: "Netback", hint: "Цена рынка назначения минус логистика, пошлины и другие расходы до точки поставки." },
+  { key: "collar", label: "Индекс с коридором (floor/cap, collar)", hint: "Цена по индексу, но не ниже нижней и не выше верхней границы." },
+  { key: "cost_plus", label: "Cost-plus", hint: "Себестоимость производства плюс согласованная наценка." },
+];
+const INDEX_PRICES: PriceType[] = ["index", "index_diff", "netback", "collar"];
+
 type FormValues = {
   title: string;
   offtake_stage: OfftakeStage;
@@ -745,11 +815,21 @@ type FormValues = {
   volume_tpy: string;
   term_years: string;
   start_year: string;
-  price_type: "" | "fixed" | "index";
+  price_type: "" | PriceType;
   price_value: string;
   index_name: string;
   discount_value: string;
   discount_unit: "per_t" | "pct";
+  discount_sign: "discount" | "premium";
+  price_floor: string;
+  price_cap: string;
+  netback_costs: string;
+  cost_margin: string;
+  cost_margin_unit: "per_t" | "pct";
+  buyer_obligation: "" | BuyerObligation;
+  min_take_pct: string;
+  deficiency_fee: string;
+  deficiency_unit: "per_t" | "pct";
   currency: string;
   amount: string;
   incoterms: string;
@@ -797,7 +877,7 @@ export function OfftakeDealModal({
   const { register, handleSubmit, watch, control, formState: { isSubmitting, errors, isDirty } } = useForm<FormValues>({
     defaultValues: {
       title: initial?.title ?? "",
-      offtake_stage: initial?.offtake_stage ?? "initial_contact",
+      offtake_stage: initial?.offtake_stage ?? startStages(settings?.stages ?? [])[0]?.key ?? "initial_contact",
       product_id: initial?.product_id ? String(initial.product_id) : "",
       volume_tpy: initial?.volume_tpy != null ? String(initial.volume_tpy) : "",
       term_years: initial?.term_years != null ? String(initial.term_years) : "",
@@ -807,6 +887,16 @@ export function OfftakeDealModal({
       index_name: initial?.index_name ?? "",
       discount_value: initial?.discount_value != null ? String(initial.discount_value) : "",
       discount_unit: initial?.discount_unit ?? "per_t",
+      discount_sign: initial?.discount_sign ?? "discount",
+      price_floor: initial?.price_floor != null ? String(initial.price_floor) : "",
+      price_cap: initial?.price_cap != null ? String(initial.price_cap) : "",
+      netback_costs: initial?.netback_costs != null ? String(initial.netback_costs) : "",
+      cost_margin: initial?.cost_margin != null ? String(initial.cost_margin) : "",
+      cost_margin_unit: initial?.cost_margin_unit ?? "pct",
+      buyer_obligation: initial?.buyer_obligation ?? "",
+      min_take_pct: initial?.min_take_pct != null ? String(initial.min_take_pct) : "",
+      deficiency_fee: initial?.deficiency_fee != null ? String(initial.deficiency_fee) : "",
+      deficiency_unit: initial?.deficiency_unit ?? "per_t",
       currency: initial?.currency ?? "USD",
       amount: initial ? String(initial.amount_cents / 100) : "",
       incoterms: initial?.incoterms ?? "",
@@ -831,6 +921,7 @@ export function OfftakeDealModal({
 
   const stage = watch("offtake_stage");
   const priceType = watch("price_type");
+  const obligation = watch("buyer_obligation");
   const currency = watch("currency");
   const vol = num(watch("volume_tpy"));
   const years = num(watch("term_years"));
@@ -842,7 +933,10 @@ export function OfftakeDealModal({
   const forcedProb = stage === "signed" || stage === "refused";
   const shownProb = forcedProb ? stageDefault : manualProb ?? stageDefault;
 
-  const stageOptions = (settings?.stages ?? []).filter((s, i) => (initial ? true : i < 2));
+  const allStages = settings?.stages ?? [];
+  const stageOptions = initial ? allStages : startStages(allStages);
+  // Первая стадия, куда без документа нельзя, — для подсказки при создании
+  const firstBlocked = allStages.find((s) => s.kind === "open" && s.doc_kind && s.doc_mode === "block");
   const productOptions = (products.data ?? []).filter((p: OfftakeProduct) => p.is_active || p.id === initial?.product_id);
 
   const onSubmit = handleSubmit(async (v) => {
@@ -860,9 +954,20 @@ export function OfftakeDealModal({
       start_year: num(v.start_year),
       price_type: v.price_type || null,
       price_value: v.price_type === "fixed" ? num(v.price_value) : null,
-      index_name: v.price_type === "index" ? v.index_name.trim() || null : null,
-      discount_value: v.price_type === "index" ? num(v.discount_value) : null,
-      discount_unit: v.price_type === "index" ? v.discount_unit : null,
+      index_name: v.price_type && INDEX_PRICES.includes(v.price_type) ? v.index_name.trim() || null : null,
+      // Записи до разделения типов: «index» с дисконтом — сохраняем дисконт, пока тип не сменили
+      discount_value: v.price_type === "index_diff" || (v.price_type === "index" && initial?.discount_value != null) ? num(v.discount_value) : null,
+      discount_unit: v.price_type === "index_diff" || v.price_type === "index" ? v.discount_unit : null,
+      discount_sign: v.price_type === "index_diff" ? v.discount_sign : null,
+      price_floor: v.price_type === "collar" ? num(v.price_floor) : null,
+      price_cap: v.price_type === "collar" ? num(v.price_cap) : null,
+      netback_costs: v.price_type === "netback" ? num(v.netback_costs) : null,
+      cost_margin: v.price_type === "cost_plus" ? num(v.cost_margin) : null,
+      cost_margin_unit: v.price_type === "cost_plus" ? v.cost_margin_unit : null,
+      buyer_obligation: v.buyer_obligation || null,
+      min_take_pct: v.buyer_obligation === "take_or_pay" || v.buyer_obligation === "take_or_pay_deficiency" ? num(v.min_take_pct) : null,
+      deficiency_fee: v.buyer_obligation === "take_or_pay_deficiency" ? num(v.deficiency_fee) : null,
+      deficiency_unit: v.buyer_obligation === "take_or_pay_deficiency" ? v.deficiency_unit : null,
       currency: v.currency,
       incoterms: v.incoterms || null,
       delivery_point: v.delivery_point.trim() || null,
@@ -879,7 +984,13 @@ export function OfftakeDealModal({
     }
     if (probReset) body.probability_auto = true;
     else if (manualProb != null) body.probability = manualProb;
-    for (const k of ["volume_tpy", "term_years", "start_year", "price_value", "discount_value"]) {
+    const pf = body.price_floor as number | null;
+    const pc = body.price_cap as number | null;
+    if (pf != null && pc != null && !Number.isNaN(pf) && !Number.isNaN(pc) && pf > pc) return setServerError("Нижняя граница цены больше верхней");
+    const mt = body.min_take_pct as number | null;
+    if (mt != null && !Number.isNaN(mt) && (mt < 0 || mt > 100)) return setServerError("Минимальный объём — от 0 до 100 % от годового");
+    for (const k of ["volume_tpy", "term_years", "start_year", "price_value", "discount_value", "price_floor", "price_cap",
+      "netback_costs", "cost_margin", "min_take_pct", "deficiency_fee"]) {
       if (typeof body[k] === "number" && Number.isNaN(body[k])) return setServerError("Проверьте числовые поля: допускаются только цифры");
     }
     try {
@@ -902,7 +1013,14 @@ export function OfftakeDealModal({
           </FormField>
 
           <div className="grid gap-3 md:grid-cols-2">
-            <FormField label="Стадия" hint={!initial ? "Дальше второй стадии контракт переходит после прикрепления документов" : undefined}>
+            <FormField
+              label="Стадия"
+              hint={
+                !initial && firstBlocked
+                  ? `С «${firstBlocked.label}» и дальше — после прикрепления ${settings?.doc_kinds[firstBlocked.doc_kind ?? ""] ?? "документа"}`
+                  : undefined
+              }
+            >
               <select className="input" {...register("offtake_stage")}>
                 {stageOptions.map((s, i) => (
                   <option key={s.key} value={s.key}>
@@ -913,15 +1031,15 @@ export function OfftakeDealModal({
             </FormField>
             <FormField label="Вероятность, %">
               <div className="flex items-center gap-2">
-                <input
-                  className="input w-24 tabular-nums"
-                  type="number"
+                <NumberInput
+                  className="w-24"
+                  aria-label="Вероятность, %"
                   min={0}
                   max={100}
                   disabled={forcedProb}
                   value={shownProb}
-                  onChange={(e) => {
-                    const n = Math.max(0, Math.min(100, Number(e.target.value) || 0));
+                  onChange={(n) => {
+                    if (n == null) return;
                     setManualProb(n);
                     setProbReset(false);
                   }}
@@ -1030,13 +1148,52 @@ export function OfftakeDealModal({
           </div>
 
           <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Обязательство покупателя</div>
+            <div className="grid gap-3 md:grid-cols-4">
+              <FormField
+                label="Вид обязательства"
+                className="md:col-span-2"
+                hint={BUYER_OBLIGATIONS.find((o) => o.key === obligation)?.hint}
+              >
+                <select className="input" {...register("buyer_obligation")}>
+                  <option value="">Не указано</option>
+                  {BUYER_OBLIGATIONS.map((o, i) => (
+                    <option key={o.key} value={o.key}>
+                      {i + 1}. {o.label}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              {(obligation === "take_or_pay" || obligation === "take_or_pay_deficiency") && (
+                <FormField label="Минимальный объём, % от годового" hint="Сколько покупатель обязан оплатить за год">
+                  <input className="input tabular-nums" inputMode="decimal" placeholder="Например, 80" {...register("min_take_pct")} />
+                </FormField>
+              )}
+              {obligation === "take_or_pay_deficiency" && (
+                <FormField label="Плата за недобор">
+                  <div className="flex gap-2">
+                    <input className="input min-w-0 flex-1 tabular-nums" inputMode="decimal" {...register("deficiency_fee")} />
+                    <select className="input w-36" {...register("deficiency_unit")} aria-label="Единица платы за недобор">
+                      <option value="per_t">{currency}/т недобора</option>
+                      <option value="pct">% от цены</option>
+                    </select>
+                  </div>
+                </FormField>
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
             <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-zinc-500">Цена и поставка</div>
             <div className="grid gap-3 md:grid-cols-4">
-              <FormField label="Тип цены">
+              <FormField label="Тип цены" className="md:col-span-3" hint={PRICE_TYPES.find((t) => t.key === priceType)?.hint}>
                 <select className="input" {...register("price_type")}>
                   <option value="">Не указан</option>
-                  <option value="fixed">Фикс</option>
-                  <option value="index">Индекс + дисконт</option>
+                  {PRICE_TYPES.map((t, i) => (
+                    <option key={t.key} value={t.key}>
+                      {i + 7}. {t.label}
+                    </option>
+                  ))}
                 </select>
               </FormField>
               <FormField label="Валюта">
@@ -1053,21 +1210,71 @@ export function OfftakeDealModal({
                   <input className="input tabular-nums" inputMode="decimal" {...register("price_value")} />
                 </FormField>
               )}
-              {priceType === "index" && (
+              {priceType && INDEX_PRICES.includes(priceType) && (
+                <FormField
+                  label={priceType === "netback" ? "Рынок назначения / котировка" : "Индекс"}
+                  className="md:col-span-2"
+                >
+                  <input
+                    className="input"
+                    maxLength={200}
+                    {...register("index_name")}
+                    placeholder={priceType === "netback" ? "Например, CFR Китай, котировка Argus" : "Название ценового индекса"}
+                  />
+                </FormField>
+              )}
+              {/* Старые записи «индекс + дисконт» до разделения типов */}
+              {priceType === "index" && initial?.discount_value != null && (
+                <FormField label="Дисконт" className="md:col-span-2">
+                  <div className="flex gap-2">
+                    <input className="input min-w-0 flex-1 tabular-nums" inputMode="decimal" {...register("discount_value")} />
+                    <select className="input w-32" {...register("discount_unit")}>
+                      <option value="per_t">{currency}/т</option>
+                      <option value="pct">% от индекса</option>
+                    </select>
+                  </div>
+                </FormField>
+              )}
+              {priceType === "index_diff" && (
+                <FormField label="Дисконт или премия" className="md:col-span-2">
+                  <div className="flex gap-2">
+                    <select className="input w-32" {...register("discount_sign")} aria-label="Дисконт или премия">
+                      <option value="discount">− дисконт</option>
+                      <option value="premium">+ премия</option>
+                    </select>
+                    <input className="input min-w-0 flex-1 tabular-nums" inputMode="decimal" {...register("discount_value")} aria-label="Размер дисконта или премии" />
+                    <select className="input w-32" {...register("discount_unit")} aria-label="Единица">
+                      <option value="per_t">{currency}/т</option>
+                      <option value="pct">% от индекса</option>
+                    </select>
+                  </div>
+                </FormField>
+              )}
+              {priceType === "netback" && (
+                <FormField label={`Вычеты до точки поставки, ${currency}/т`} className="md:col-span-2" hint="Фрахт, логистика, пошлины, страховка">
+                  <input className="input tabular-nums" inputMode="decimal" {...register("netback_costs")} />
+                </FormField>
+              )}
+              {priceType === "collar" && (
                 <>
-                  <FormField label="Индекс" className="md:col-span-2">
-                    <input className="input" maxLength={200} {...register("index_name")} placeholder="Название ценового индекса" />
+                  <FormField label={`Нижняя граница (floor), ${currency}/т`}>
+                    <input className="input tabular-nums" inputMode="decimal" {...register("price_floor")} />
                   </FormField>
-                  <FormField label="Дисконт" className="md:col-span-2">
-                    <div className="flex gap-2">
-                      <input className="input flex-1 tabular-nums" inputMode="decimal" {...register("discount_value")} />
-                      <select className="input w-32" {...register("discount_unit")}>
-                        <option value="per_t">{currency}/т</option>
-                        <option value="pct">% от индекса</option>
-                      </select>
-                    </div>
+                  <FormField label={`Верхняя граница (cap), ${currency}/т`}>
+                    <input className="input tabular-nums" inputMode="decimal" {...register("price_cap")} />
                   </FormField>
                 </>
+              )}
+              {priceType === "cost_plus" && (
+                <FormField label="Наценка к себестоимости" className="md:col-span-2">
+                  <div className="flex gap-2">
+                    <input className="input min-w-0 flex-1 tabular-nums" inputMode="decimal" {...register("cost_margin")} />
+                    <select className="input w-36" {...register("cost_margin_unit")} aria-label="Единица наценки">
+                      <option value="pct">% к себестоимости</option>
+                      <option value="per_t">{currency}/т</option>
+                    </select>
+                  </div>
+                </FormField>
               )}
               <FormField label="Incoterms">
                 <select className="input" {...register("incoterms")}>
@@ -1150,6 +1357,16 @@ export function OfftakeDealModal({
                   </div>
                 </div>
               ))}
+          </div>
+        )}
+
+        {initial.missing_docs && initial.missing_docs.length > 0 && (
+          <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border border-rose-200 bg-rose-50/70 p-3 text-sm text-rose-800 dark:border-rose-900/50 dark:bg-rose-950/20 dark:text-rose-200">
+            <AlertTriangle size={15} className="shrink-0" />
+            <span>
+              Не хватает документов:{" "}
+              {initial.missing_docs.map((m) => `${m.label} (нужен со стадии «${m.stage}»)`).join(", ")}. Прикрепите их на вкладке «Документы».
+            </span>
           </div>
         )}
 
@@ -1244,6 +1461,9 @@ function DealDocuments({ deal, settings }: { deal: OfftakeDeal; settings: Offtak
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["deal-docs", deal.id] });
+    // Пометка «Нет NDA» на карточке и в воронке пересчитывается по документам
+    qc.invalidateQueries({ queryKey: ["deal", deal.id] });
+    qc.invalidateQueries({ queryKey: ["deals"] });
     qc.invalidateQueries({ queryKey: ["docs"] });
     qc.invalidateQueries({ queryKey: ["company-docs"] });
   };

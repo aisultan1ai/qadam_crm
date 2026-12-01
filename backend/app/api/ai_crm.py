@@ -25,8 +25,7 @@ from ..core.permissions import user_has
 from ..database import get_db
 from ..models import ActivityLog, Company, Contact, Deal
 from ..models.deal import (
-    DEAL_DOC_KINDS, LOSS_REASONS, OFFTAKE_REQUIRED_DOCS, OFFTAKE_STAGE_LABEL, OFFTAKE_STAGE_ORDER,
-    DealPipeline, OfftakeStage,
+    DEAL_DOC_KINDS, LOSS_REASONS, DealPipeline,
 )
 from ..models.p4 import Document
 from .contacts import PUBLIC_MAIL_DOMAINS, _addr_matches, _domain_of_email, _domain_of_site
@@ -59,9 +58,9 @@ def _num(v) -> Optional[float]:
     return float(v) if v is not None else None
 
 
-def _stage_index(stage: Optional[str]) -> int:
-    keys = [s.value for s in OFFTAKE_STAGE_ORDER]
-    return keys.index(stage) if stage in keys else 0
+def _stages(db: Session, ctx: TenantContext):
+    from ..core import offtake_stages as OS
+    return OS.stages(db, ctx.tenant.id)
 
 
 def _deal_documents(db: Session, ctx: TenantContext, deal: Deal) -> list[Document]:
@@ -75,24 +74,22 @@ def _deal_documents(db: Session, ctx: TenantContext, deal: Deal) -> list[Documen
     )
 
 
-def _missing_documents(deal: Deal, docs: list[Document]) -> list[str]:
-    """По правилам стадий (OFFTAKE_REQUIRED_DOCS, как в deals._check_required_docs):
-    документы, которых нет для текущей стадии, и документ, нужный для перехода на следующую.
-    «Отказ» документов не требует."""
-    stage = deal.offtake_stage or OfftakeStage.initial_contact.value
-    if stage == OfftakeStage.refused.value:
+def _missing_documents(stages, deal: Deal, docs: list[Document]) -> list[str]:
+    """По правилам стадий компании (как в deals._check_required_docs): документы, которых нет для текущей
+    стадии, и документ, нужный для перехода на следующую. «Отказ» документов не требует."""
+    from ..core import offtake_stages as OS
+    stage = deal.offtake_stage or OS.first_open(stages)
+    if stage == OS.LOST:
         return []
     kinds = {d.doc_kind for d in docs if d.doc_kind}
-    cur = _stage_index(stage)
     out: list[str] = []
-    for req_stage, kind in OFFTAKE_REQUIRED_DOCS:
-        if kind in kinds:
-            continue
-        si = _stage_index(req_stage)
-        if si <= cur:
-            out.append(f"{DEAL_DOC_KINDS[kind]} — обязателен на стадии «{OFFTAKE_STAGE_LABEL[req_stage]}», но не прикреплён")
-        elif si == cur + 1 and stage != OfftakeStage.signed.value:
-            out.append(f"{DEAL_DOC_KINDS[kind]} — нужен для перехода в «{OFFTAKE_STAGE_LABEL[req_stage]}»")
+    for m in OS.missing_docs(stages, stage, kinds):
+        how = "обязателен" if m["mode"] == "block" else "нужен (правило «предупреждать»)"
+        out.append(f"{m['label']} — {how} со стадии «{m['stage']}», но не прикреплён")
+    cur = OS.index_of(stages, stage)
+    nxt = stages[cur + 1] if cur + 1 < len(stages) and stage != OS.WON else None
+    if nxt and nxt.key != OS.LOST and nxt.doc_kind and nxt.doc_kind not in kinds:
+        out.append(f"{DEAL_DOC_KINDS.get(nxt.doc_kind, nxt.doc_kind)} — нужен для перехода в «{nxt.label}»")
     return out
 
 
@@ -210,15 +207,50 @@ def _last_contact(mails: list[dict], calls: list[dict]) -> Optional[str]:
 
 def _price_line(deal: Deal) -> Optional[str]:
     cur = deal.currency or ""
-    if deal.price_type == "fixed" and deal.price_value is not None:
+    unit = lambda u: "%" if u == "pct" else f" {cur}/т"  # noqa: E731
+    idx = f"индекс {deal.index_name or '(не указан)'}"
+    t = deal.price_type
+    if t == "fixed" and deal.price_value is not None:
         return f"фиксированная, {_num(deal.price_value):g} {cur}/т"
-    if deal.price_type == "index":
-        s = f"индекс {deal.index_name or '(не указан)'}"
+    if t == "index":
+        s = idx
+        if deal.discount_value is not None:  # записи до 0062
+            s += f" минус дисконт {_num(deal.discount_value):g}{unit(deal.discount_unit)}"
+        return s
+    if t == "index_diff":
+        s = idx
         if deal.discount_value is not None:
-            unit = "%" if deal.discount_unit == "pct" else f" {cur}/т"
-            s += f" минус дисконт {_num(deal.discount_value):g}{unit}"
+            word = "плюс премия" if deal.discount_sign == "premium" else "минус дисконт"
+            s += f" {word} {_num(deal.discount_value):g}{unit(deal.discount_unit)}"
+        return s
+    if t == "netback":
+        s = f"netback: цена рынка назначения ({deal.index_name or 'не указана'})"
+        if deal.netback_costs is not None:
+            s += f" минус расходы до точки поставки {_num(deal.netback_costs):g} {cur}/т"
+        return s
+    if t == "collar":
+        lo = f"{_num(deal.price_floor):g}" if deal.price_floor is not None else "—"
+        hi = f"{_num(deal.price_cap):g}" if deal.price_cap is not None else "—"
+        return f"{idx} с коридором: не ниже {lo} и не выше {hi} {cur}/т"
+    if t == "cost_plus":
+        s = "cost-plus: себестоимость"
+        if deal.cost_margin is not None:
+            s += f" плюс наценка {_num(deal.cost_margin):g}{unit(deal.cost_margin_unit)}"
         return s
     return None
+
+
+def _obligation_line(deal: Deal) -> Optional[str]:
+    from ..models.deal import BUYER_OBLIGATIONS
+    if not deal.buyer_obligation:
+        return None
+    s = BUYER_OBLIGATIONS.get(deal.buyer_obligation, deal.buyer_obligation)
+    if deal.min_take_pct is not None:
+        s += f", минимальный объём {_num(deal.min_take_pct):g}% от годового"
+    if deal.deficiency_fee is not None:
+        u = "% от цены" if deal.deficiency_unit == "pct" else f" {deal.currency or ''}/т недобора"
+        s += f", плата за недобор {_num(deal.deficiency_fee):g}{u}"
+    return s
 
 
 def _deal_facts(db: Session, ctx: TenantContext, deal: Deal) -> dict:
@@ -230,7 +262,9 @@ def _deal_facts(db: Session, ctx: TenantContext, deal: Deal) -> dict:
     company = _deal_company(deal, ctx)
     product = deal.product if deal.product is not None and deal.product.tenant_id == ctx.tenant.id else None
     le = deal.legal_entity if deal.legal_entity is not None and deal.legal_entity.tenant_id == ctx.tenant.id else None
-    stage = deal.offtake_stage or OfftakeStage.initial_contact.value
+    from ..core import offtake_stages as OS
+    stages = _stages(db, ctx)
+    stage = deal.offtake_stage or OS.first_open(stages)
 
     now = datetime.now(timezone.utc)
     last_change = deal.updated_at or deal.created_at
@@ -238,7 +272,7 @@ def _deal_facts(db: Session, ctx: TenantContext, deal: Deal) -> dict:
 
     facts = {
         "контракт": deal.title,
-        "стадия": f"{_stage_index(stage) + 1}. {OFFTAKE_STAGE_LABEL.get(stage, stage)}",
+        "стадия": f"{OS.index_of(stages, stage) + 1}. {OS.label(stages, stage)}",
         "вероятность_%": deal.probability,
         "наша_сторона_юрлицо": le.short_name if le else None,
         "покупатель": company.name if company else None,
@@ -256,6 +290,7 @@ def _deal_facts(db: Session, ctx: TenantContext, deal: Deal) -> dict:
         "год_начала": deal.start_year,
         "общий_объём_т": _num(deal.total_volume),
         "цена": _price_line(deal),
+        "обязательство_покупателя": _obligation_line(deal),
         "валюта": deal.currency,
         "сумма_контракта": f"{deal.amount_cents / 100:,.2f} {deal.currency}".replace(",", " ") if deal.amount_cents else None,
         "incoterms": deal.incoterms,
@@ -270,7 +305,7 @@ def _deal_facts(db: Session, ctx: TenantContext, deal: Deal) -> dict:
             {"вид": DEAL_DOC_KINDS.get(d.doc_kind or "", "без вида"), "файл": d.name, "дата": _fmt_date(d.created_at)}
             for d in docs
         ],
-        "недостающие_документы": _missing_documents(deal, docs),
+        "недостающие_документы": _missing_documents(stages, deal, docs),
         "последние_события": [
             {"дата": _fmt_date(e.created_at), "действие": e.action, "детали": (e.detail or "")[:200] or None}
             for e in events

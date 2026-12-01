@@ -4,7 +4,7 @@ from typing import Any, Optional
 
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, String, Integer, ForeignKey, DateTime, Date, Text, Index, Numeric, func
+from sqlalchemy import BigInteger, Boolean, String, Integer, ForeignKey, DateTime, Date, Text, Index, Numeric, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -106,6 +106,30 @@ LOSS_REASONS: dict[str, str] = {
 
 INCOTERMS = ("EXW", "FCA", "FAS", "FOB", "CFR", "CIF", "CPT", "CIP", "DAP", "DPU", "DDP")
 
+# Обязательство покупателя по offtake-контракту (миграция 0062)
+BUYER_OBLIGATIONS: dict[str, str] = {
+    "hell_or_high_water": "Hell-or-high-water",
+    "take_or_pay": "Take-or-pay",
+    "take_or_pay_deficiency": "Take-or-pay с платой за недобор (deficiency fee)",
+    "take_and_pay": "Take-and-pay",
+    "take_if_offered": "Take-if-offered / take-if-delivered",
+    "best_efforts": "Рамочный / best efforts",
+}
+# Где задаётся минимальный объём и плата за недобор
+OBLIGATIONS_WITH_MIN_TAKE = ("take_or_pay", "take_or_pay_deficiency")
+
+# Тип цены (fixed и index были с 0055; остальные — 0062)
+PRICE_TYPES: dict[str, str] = {
+    "fixed": "Фиксированная цена",
+    "index": "Индексная цена",
+    "index_diff": "Индекс с дисконтом или премией",
+    "netback": "Netback",
+    "collar": "Индекс с коридором (floor/cap, collar)",
+    "cost_plus": "Cost-plus",
+}
+# Цены, привязанные к индексу (поле index_name)
+INDEX_PRICE_TYPES = ("index", "index_diff", "netback", "collar")
+
 # Документ сделки: вид
 DEAL_DOC_KINDS: dict[str, str] = {
     "nda": "NDA",
@@ -121,6 +145,27 @@ OFFTAKE_REQUIRED_DOCS: list[tuple[str, str]] = [
     ("nda_signed", "nda"),
     ("term_sheet", "term_sheet"),
 ]
+
+
+class OfftakeStageDef(Base):
+    """Стадия offtake-воронки компании (миграция 0063): название, вероятность, порядок и правило документа.
+
+    Ключи «signed» (выигрыш) и «refused» (проигрыш) есть всегда и стоят в конце; остальные стадии
+    компания добавляет, переименовывает, переставляет и удаляет сама (core/offtake_stages.py).
+    doc_kind — документ, нужный для входа в стадию (NDA, Term Sheet…); doc_mode:
+    block — без документа перейти нельзя; warn — переходить можно, но контракт подсвечивается «нет документа».
+    """
+    __tablename__ = "offtake_stage_defs"
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_offtake_stage_defs_tenant_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tenant_id: Mapped[int] = mapped_column(ForeignKey("tenants.id", ondelete="CASCADE"), index=True)
+    key: Mapped[str] = mapped_column(String(30))
+    label: Mapped[str] = mapped_column(String(100))
+    probability: Mapped[int] = mapped_column(Integer, default=0)
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    doc_kind: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    doc_mode: Mapped[str] = mapped_column(String(10), default="block", server_default="block")
 
 
 class OfftakeProduct(Base):
@@ -189,10 +234,26 @@ class Deal(Base):
     term_years: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     start_year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     total_volume: Mapped[Optional[Decimal]] = mapped_column(Numeric(20, 3), nullable=True)  # = volume_tpy × term_years (сервер)
-    price_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # fixed | index
+    price_type: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # см. PRICE_TYPES
     price_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)  # за тонну, фикс
     index_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
     discount_value: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
     discount_unit: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # per_t | pct
+    # Индекс с дисконтом или премией: discount — минус, premium — плюс к индексу (миграция 0062)
+    discount_sign: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)
+    # Коридор цены (collar): не ниже floor и не выше cap, за тонну
+    price_floor: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    price_cap: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    # Netback: вычеты из цены рынка назначения (логистика, пошлины), за тонну
+    netback_costs: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    # Cost-plus: наценка к себестоимости — за тонну или в %
+    cost_margin: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    cost_margin_unit: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # per_t | pct
+    # Обязательство покупателя (BUYER_OBLIGATIONS); минимальный объём — % от годового;
+    # плата за недобор — за тонну недобора или % от цены
+    buyer_obligation: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    min_take_pct: Mapped[Optional[Decimal]] = mapped_column(Numeric(5, 2), nullable=True)
+    deficiency_fee: Mapped[Optional[Decimal]] = mapped_column(Numeric(18, 2), nullable=True)
+    deficiency_unit: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # per_t | pct
     incoterms: Mapped[Optional[str]] = mapped_column(String(5), nullable=True)
     delivery_point: Mapped[Optional[str]] = mapped_column(String(300), nullable=True)

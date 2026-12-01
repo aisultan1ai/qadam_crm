@@ -23,6 +23,7 @@ import TaskStatuses from "./TaskStatuses";
 import LegalEntities from "./LegalEntities";
 import OfftakeSettings from "./OfftakeSettings";
 import AiSettings from "./AiSettings";
+import { NumberInput } from "@/components/lib/NumberInput";
 import ApprovalRoutes from "./ApprovalRoutes";
 import { SETTINGS_TABS, settingsTabVisible, type SettingsPlace } from "./settings/nav";
 import { fetchAllUsers } from "@/lib/users";
@@ -1968,14 +1969,10 @@ function ManagerAvailabilitySettings() {
                     <span className="mb-1 block text-xs font-medium text-neutral-500">
                       Квота (лидов в работе, 0 = ∞)
                     </span>
-                    <input
-                      type="number"
+                    <NumberInput
                       min={0}
-                      className="input"
                       value={row.weekly_quota}
-                      onChange={(e) =>
-                        updateDraft(row.user_id, { weekly_quota: Number(e.target.value) || 0 })
-                      }
+                      onChange={(n) => updateDraft(row.user_id, { weekly_quota: n ?? 0 })}
                     />
                   </label>
                   <label className="flex items-center gap-2 pt-5 text-sm">
@@ -2770,12 +2767,7 @@ function AutoReplyRuleModal({
           </label>
           <label className="block">
             <span className="mb-1 block text-xs font-medium text-neutral-500">Приоритет</span>
-            <input
-              type="number"
-              className="input"
-              value={priority}
-              onChange={(e) => setPriority(Number(e.target.value) || 0)}
-            />
+            <NumberInput value={priority} onChange={(n) => setPriority(n ?? 0)} />
           </label>
         </div>
         <div className="flex justify-end gap-2 pt-2">
